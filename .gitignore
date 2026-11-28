@@ -1,0 +1,8 @@
+.venv/
+.venv64/
+.venv-phase1/
+__pycache__/
+.pytest_cache/
+node_modules/
+dist/
+backend/data/
