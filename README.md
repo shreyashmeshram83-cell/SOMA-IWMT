@@ -4,7 +4,7 @@
 
 Requirements: 64-bit Python 3.10, Node.js 20+, and Windows camera/microphone permissions.
 
-In PowerShell, install backend dependencies once:
+In the PowerShell, install backend dependencies once:
 
 ```powershell
 cd backend
