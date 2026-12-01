@@ -2,7 +2,22 @@
 .venv64/
 .venv-phase1/
 __pycache__/
+*.py[cod]
 .pytest_cache/
 node_modules/
 dist/
-backend/data/
+*.tsbuildinfo
+/data/soma.db
+/data/soma.db-shm
+/data/soma.db-wal
+
+# Local environment files; keep templates shareable.
+.env
+.env.*
+!.env.example
+
+# Private keys and local certificate bundles.
+*.key
+*.pem
+*.p12
+*.pfx
