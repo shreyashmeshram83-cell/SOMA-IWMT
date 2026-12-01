@@ -3,6 +3,7 @@ from __future__ import annotations
 import threading
 import time
 from collections.abc import Callable, Iterator
+from typing import Any
 
 import cv2
 import numpy as np
@@ -11,6 +12,8 @@ from app.sensors.ring_buffer import DropOldestBuffer
 
 
 VisionUpdate = dict[str, float | int | bool | str | None]
+VISION_FRAME_SIZE = (320, 240)
+CAMERA_STREAM_INTERVAL_SECONDS = 1 / 30
 
 
 class WebcamWorker:
@@ -154,6 +157,11 @@ class WebcamWorker:
 
         previous_gray: np.ndarray | None = None
         last_frame: np.ndarray | None = None
+        faces: list[Any] = []
+        hands_found: list[Any] = []
+        center_x: float | None = None
+        center_y: float | None = None
+        inference_frame = 0
         processed = 0
         interval_started = time.monotonic()
         try:
@@ -164,20 +172,22 @@ class WebcamWorker:
                     continue
                 last_frame = frame
 
-                small = cv2.resize(frame, (320, 240), interpolation=cv2.INTER_AREA)
+                small = cv2.resize(frame, VISION_FRAME_SIZE, interpolation=cv2.INTER_AREA)
                 rgb = cv2.cvtColor(small, cv2.COLOR_BGR2RGB)
                 rgb.flags.writeable = False
-                faces_result = face_mesh.process(rgb)
-                hands_result = hands.process(rgb)
-
-                faces = faces_result.multi_face_landmarks or []
-                hands_found = hands_result.multi_hand_landmarks or []
-                center_x = None
-                center_y = None
-                if faces:
-                    points = faces[0].landmark
-                    center_x = sum(point.x for point in points) / len(points)
-                    center_y = sum(point.y for point in points) / len(points)
+                if inference_frame % 2 == 0:
+                    faces_result = face_mesh.process(rgb)
+                    faces = faces_result.multi_face_landmarks or []
+                    center_x = None
+                    center_y = None
+                    if faces:
+                        points = faces[0].landmark
+                        center_x = sum(point.x for point in points) / len(points)
+                        center_y = sum(point.y for point in points) / len(points)
+                else:
+                    hands_result = hands.process(rgb)
+                    hands_found = hands_result.multi_hand_landmarks or []
+                inference_frame += 1
 
                 gray = cv2.cvtColor(small, cv2.COLOR_BGR2GRAY)
                 motion = 0.0
@@ -230,21 +240,32 @@ class WebcamWorker:
             hands.close()
 
     def mjpeg_frames(self) -> Iterator[bytes]:
+        last_frame: np.ndarray | None = None
+        last_sent = 0.0
         while not self._stop.is_set():
             if not self.available:
                 break
             frame = self.frame_buffer.get_latest()
-            if frame is not None:
-                ok, encoded = cv2.imencode(
-                    ".jpg",
-                    frame,
-                    [int(cv2.IMWRITE_JPEG_QUALITY), 75],
+            now = time.monotonic()
+            if (
+                frame is None
+                or frame is last_frame
+                or now - last_sent < CAMERA_STREAM_INTERVAL_SECONDS
+            ):
+                time.sleep(0.002)
+                continue
+
+            last_frame = frame
+            ok, encoded = cv2.imencode(
+                ".jpg",
+                frame,
+                [int(cv2.IMWRITE_JPEG_QUALITY), 75],
+            )
+            if ok:
+                last_sent = time.monotonic()
+                yield (
+                    b"--frame\r\n"
+                    b"Content-Type: image/jpeg\r\n\r\n"
+                    + encoded.tobytes()
+                    + b"\r\n"
                 )
-                if ok:
-                    yield (
-                        b"--frame\r\n"
-                        b"Content-Type: image/jpeg\r\n\r\n"
-                        + encoded.tobytes()
-                        + b"\r\n"
-                    )
-            time.sleep(1 / 15)

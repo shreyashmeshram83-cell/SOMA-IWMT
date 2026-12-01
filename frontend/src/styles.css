@@ -231,11 +231,32 @@ h2 {
   margin-bottom: 0;
 }
 
-.content-grid {
+.overview-grid {
   display: grid;
-  grid-template-columns: 1.25fr 1fr;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  grid-template-areas:
+    "camera avatar"
+    "audio cognition"
+    "trackpad trackpad";
   gap: 12px;
   margin-top: 12px;
+  align-items: start;
+}
+
+.camera-panel {
+  grid-area: camera;
+}
+
+.avatar-panel {
+  grid-area: avatar;
+}
+
+.spectrum-panel {
+  grid-area: audio;
+}
+
+.cognition-panel {
+  grid-area: cognition;
 }
 
 .panel {
@@ -350,7 +371,7 @@ h2 {
 }
 
 .trackpad-panel {
-  grid-column: 1 / -1;
+  grid-area: trackpad;
   min-height: 220px;
 }
 
@@ -407,6 +428,136 @@ h2 {
   line-height: 1.7;
 }
 
+.avatar-panel,
+.cognition-panel {
+  min-width: 0;
+}
+
+.avatar-canvas,
+.avatar-placeholder {
+  width: 100%;
+  height: auto;
+  aspect-ratio: 4 / 3;
+}
+
+.avatar-placeholder {
+  display: grid;
+  place-items: center;
+  padding: 20px;
+  color: #77766e;
+  font-size: 11px;
+  text-align: center;
+}
+
+.avatar-footer {
+  min-height: 48px;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  padding: 8px 14px;
+  border-top: 1px solid #292923;
+  color: #aaa891;
+  font-size: 10px;
+  text-transform: uppercase;
+}
+
+.vision-footer {
+  min-height: 48px;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  padding: 8px 14px;
+  border-top: 1px solid #292923;
+  color: #aaa891;
+  font-size: 10px;
+}
+
+.audio-toggle {
+  min-height: 30px;
+  border: 1px solid #555448;
+  padding: 0 9px;
+  color: #dddcd5;
+  background: #22221d;
+  font-size: 9px;
+  cursor: pointer;
+}
+
+.audio-toggle:disabled {
+  color: #aaa891;
+  cursor: default;
+}
+
+.free-energy-grid {
+  display: grid;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  gap: 8px;
+  padding: 14px;
+  border-bottom: 1px solid #292923;
+}
+
+.free-energy-grid div {
+  display: grid;
+  gap: 7px;
+}
+
+.free-energy-grid span,
+.belief-row > span {
+  color: #85847b;
+  font-size: 9px;
+  text-transform: uppercase;
+  letter-spacing: 0.05em;
+}
+
+.free-energy-grid strong {
+  font-family: Georgia, "Times New Roman", serif;
+  font-size: 18px;
+  font-weight: 400;
+}
+
+.belief-list {
+  display: grid;
+  gap: 13px;
+  padding: 16px;
+}
+
+.belief-row {
+  display: grid;
+  grid-template-columns: minmax(110px, 1fr) 100px 36px;
+  align-items: end;
+  gap: 12px;
+}
+
+.belief-row > div {
+  height: 35px;
+  display: flex;
+  align-items: flex-end;
+  gap: 5px;
+}
+
+.belief-bar {
+  flex: 1;
+  min-height: 4px;
+  background: #aaa891;
+  opacity: 0.8;
+}
+
+.belief-row strong {
+  color: #c5c1af;
+  font-size: 10px;
+  font-weight: 400;
+  text-align: right;
+}
+
+.attention-detail {
+  margin: 0;
+  padding: 0 16px 14px;
+  color: #85847b;
+  font-size: 10px;
+  line-height: 1.6;
+}
+
 .panel-caption {
   margin: 0;
   padding: 0 16px 14px;
@@ -422,6 +573,160 @@ h2 {
 .profile-panel {
   max-width: 860px;
   margin-top: 20px;
+}
+
+.memory-view {
+  display: grid;
+  grid-template-columns: minmax(0, 1.4fr) minmax(280px, 1fr);
+  gap: 12px;
+  margin-top: 20px;
+  align-items: start;
+}
+
+.memory-panel,
+.reporter-panel {
+  min-width: 0;
+}
+
+.memory-chart {
+  padding: 18px 16px 8px;
+}
+
+.memory-chart svg {
+  width: 100%;
+  height: auto;
+  overflow: visible;
+}
+
+.chart-gridline {
+  stroke: #30302a;
+  stroke-width: 1;
+}
+
+.chart-line {
+  fill: none;
+  stroke-width: 2;
+  vector-effect: non-scaling-stroke;
+}
+
+.chart-free-energy {
+  stroke: #c1bd9f;
+}
+
+.chart-expected-energy {
+  stroke: #81938d;
+}
+
+.chart-ignition {
+  fill: #c27e61;
+  stroke: #171714;
+  stroke-width: 2;
+  vector-effect: non-scaling-stroke;
+}
+
+.chart-legend {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 16px;
+  padding: 8px 4px 4px;
+  color: #85847b;
+  font-size: 10px;
+}
+
+.chart-legend span {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+}
+
+.chart-legend i {
+  width: 12px;
+  height: 2px;
+  display: inline-block;
+  background: #c1bd9f;
+}
+
+.chart-legend .legend-g {
+  background: #81938d;
+}
+
+.chart-legend .legend-ignition {
+  width: 7px;
+  height: 7px;
+  border-radius: 50%;
+  background: #c27e61;
+}
+
+.memory-stats {
+  display: grid;
+  grid-template-columns: repeat(4, minmax(0, 1fr));
+  gap: 8px;
+  padding: 14px 16px;
+  border-top: 1px solid #292923;
+}
+
+.memory-stats div {
+  display: grid;
+  gap: 6px;
+}
+
+.memory-stats span,
+.memory-note,
+.reporter-form label {
+  color: #85847b;
+  font-size: 10px;
+}
+
+.memory-stats strong {
+  color: #c5c1af;
+  font-size: 12px;
+  font-weight: 400;
+}
+
+.memory-note {
+  margin: 0;
+  padding: 0 16px 14px;
+  line-height: 1.5;
+}
+
+.reporter-form {
+  display: grid;
+  gap: 9px;
+  padding: 16px;
+}
+
+.reporter-input {
+  display: flex;
+  gap: 8px;
+}
+
+.reporter-input input {
+  min-width: 0;
+  flex: 1;
+  height: 38px;
+  border: 1px solid #38382f;
+  padding: 0 10px;
+  color: #dddcd5;
+  background: #121210;
+}
+
+.reporter-input button {
+  min-height: 36px;
+  border: 1px solid #555448;
+  padding: 0 14px;
+  color: #dddcd5;
+  background: #22221d;
+  cursor: pointer;
+}
+
+.reporter-answer {
+  min-height: 90px;
+  margin: 0;
+  padding: 16px;
+  border-top: 1px solid #292923;
+  color: #aaa89b;
+  font-size: 11px;
+  line-height: 1.7;
 }
 
 .sensor-row {
@@ -535,16 +840,9 @@ h2 {
     grid-template-columns: repeat(2, minmax(0, 1fr));
   }
 
-  .content-grid {
-    grid-template-columns: 1fr;
-  }
-
-  .trackpad-panel {
-    grid-column: auto;
-  }
 }
 
-@media (max-width: 680px) {
+@media (max-width: 760px) {
   .app-shell {
     display: block;
   }
@@ -568,5 +866,27 @@ h2 {
 
   .metric-grid {
     grid-template-columns: 1fr;
+  }
+
+  .free-energy-grid {
+    grid-template-columns: 1fr;
+  }
+
+  .overview-grid {
+    grid-template-columns: minmax(0, 1fr);
+    grid-template-areas:
+      "camera"
+      "avatar"
+      "audio"
+      "cognition"
+      "trackpad";
+  }
+
+  .memory-view {
+    grid-template-columns: minmax(0, 1fr);
+  }
+
+  .memory-stats {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
   }
 }

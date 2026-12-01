@@ -21,6 +21,7 @@ class SensorState:
             "trackpad_updated_at": time.monotonic(),
             "cpu_percent": 0.0,
             "cpu_temperature_c": None,
+            "cpu_thermal_stress_proxy": None,
             "battery_percent": None,
             "battery_charging": None,
             "ram_percent": 0.0,

@@ -11,7 +11,14 @@ import {
   SlidersHorizontal,
   WifiOff,
 } from "lucide-react";
-import type { SensorState, TelemetryState } from "./types/cognition";
+import ProceduralAudio from "./ProceduralAudio";
+import ProceduralAvatar from "./ProceduralAvatar";
+import type {
+  CognitionState,
+  MemoryHistoryState,
+  SensorState,
+  TelemetryState,
+} from "./types/cognition";
 
 const offlineSensor: SensorState = {
   name: "Sensor",
@@ -25,6 +32,7 @@ const initialTelemetry: TelemetryState = {
   timestamp: "Waiting for backend",
   cpuPercent: 0,
   cpuTemperatureC: null,
+  cpuThermalStressProxy: null,
   batteryPercent: null,
   batteryCharging: null,
   ramPercent: 0,
@@ -78,17 +86,73 @@ function StatusDot({ status }: { status: SensorState["status"] }) {
   return <span className={`status-dot ${status}`} aria-label={status} />;
 }
 
+function MemoryTimeline({ history }: { history: MemoryHistoryState | null }) {
+  const points = history?.points ?? [];
+  const maximum = Math.max(
+    1,
+    ...points.flatMap((point) => [
+      point.variational_free_energy,
+      point.expected_free_energy,
+    ]),
+  );
+  const line = (field: "variational_free_energy" | "expected_free_energy") =>
+    points
+      .map((point, index) => {
+        const x = points.length < 2 ? 320 : 24 + (index / (points.length - 1)) * 592;
+        const y = 188 - (point[field] / maximum) * 156;
+        return `${x},${y}`;
+      })
+      .join(" ");
+
+  return (
+    <div className="memory-chart">
+      {points.length === 0 ? (
+        <p className="panel-caption">Waiting for the first history sample.</p>
+      ) : (
+        <svg viewBox="0 0 640 220" role="img" aria-label="Historical free energy and ignition events">
+          {[0, 1, 2, 3].map((lineIndex) => {
+            const y = 32 + lineIndex * 52;
+            return <line key={lineIndex} x1="24" x2="616" y1={y} y2={y} className="chart-gridline" />;
+          })}
+          <polyline points={line("variational_free_energy")} className="chart-line chart-free-energy" />
+          <polyline points={line("expected_free_energy")} className="chart-line chart-expected-energy" />
+          {points.map((point, index) => {
+            if (!point.ignition) return null;
+            const x = points.length < 2 ? 320 : 24 + (index / (points.length - 1)) * 592;
+            const y = 188 - (point.variational_free_energy / maximum) * 156;
+            return <circle key={`${point.timestamp}-${index}`} cx={x} cy={y} r="4" className="chart-ignition" />;
+          })}
+        </svg>
+      )}
+      <div className="chart-legend">
+        <span><i className="legend-f" /> Variational F</span>
+        <span><i className="legend-g" /> Expected G</span>
+        <span><i className="legend-ignition" /> Ignition</span>
+      </div>
+    </div>
+  );
+}
+
 export default function App() {
   const [telemetry, setTelemetry] = useState(initialTelemetry);
-  const [activeView, setActiveView] = useState<"Overview" | "Sensors" | "Profile">("Overview");
+  const [cognition, setCognition] = useState<CognitionState | null>(null);
+  const [cognitionConnected, setCognitionConnected] = useState(false);
+  const [cognitionError, setCognitionError] = useState("");
+  const [activeView, setActiveView] = useState<"Overview" | "Sensors" | "Memory" | "Profile">("Overview");
   const [profileName, setProfileName] = useState("Default");
   const [profileId, setProfileId] = useState(1);
   const [curiosity, setCuriosity] = useState(0.5);
   const [stressThreshold, setStressThreshold] = useState(0.7);
   const [profileMessage, setProfileMessage] = useState("");
   const [trackpadError, setTrackpadError] = useState("");
+  const [memoryHistory, setMemoryHistory] = useState<MemoryHistoryState | null>(null);
+  const [memoryQuestion, setMemoryQuestion] = useState("Why did SOMA choose this policy?");
+  const [memoryAnswer, setMemoryAnswer] = useState("");
+  const [memoryError, setMemoryError] = useState("");
   const socketRef = useRef<WebSocket | null>(null);
   const reconnectTimerRef = useRef<number | null>(null);
+  const cognitionSocketRef = useRef<WebSocket | null>(null);
+  const cognitionReconnectRef = useRef<number | null>(null);
   const lastTrackpadSendRef = useRef(0);
 
   useEffect(() => {
@@ -128,6 +192,7 @@ export default function App() {
           }),
           cpuPercent: payload.cpu_percent,
           cpuTemperatureC: payload.cpu_temperature_c,
+          cpuThermalStressProxy: payload.cpu_thermal_stress_proxy,
           batteryPercent: payload.battery_percent,
           batteryCharging: payload.battery_charging,
           ramPercent: payload.ram_percent,
@@ -152,6 +217,96 @@ export default function App() {
       socketRef.current?.close();
     };
   }, []);
+
+  useEffect(() => {
+    let active = true;
+    let retryDelay = 500;
+
+    const connect = () => {
+      if (!active) return;
+      const protocol = window.location.protocol === "https:" ? "wss:" : "ws:";
+      const socket = new WebSocket(`${protocol}//${window.location.hostname}:8000/stream/cognition`);
+      cognitionSocketRef.current = socket;
+
+      socket.onopen = () => {
+        retryDelay = 500;
+        setCognitionConnected(true);
+        setCognitionError("");
+        socket.send(JSON.stringify({ type: "profile", profile_id: profileId }));
+      };
+      socket.onclose = () => {
+        setCognitionConnected(false);
+        if (active) {
+          cognitionReconnectRef.current = window.setTimeout(connect, retryDelay);
+          retryDelay = Math.min(retryDelay * 2, 8000);
+        }
+      };
+      socket.onerror = () => socket.close();
+      socket.onmessage = (event) => {
+        const payload = JSON.parse(event.data);
+        if (payload.type === "error") {
+          setCognitionError(payload.detail);
+          return;
+        }
+        setCognitionError("");
+        setCognition(payload as CognitionState);
+      };
+    };
+
+    connect();
+    return () => {
+      active = false;
+      if (cognitionReconnectRef.current !== null) {
+        window.clearTimeout(cognitionReconnectRef.current);
+      }
+      cognitionSocketRef.current?.close();
+    };
+  }, [profileId]);
+
+  useEffect(() => {
+    if (activeView !== "Memory") return;
+    let active = true;
+    const loadHistory = async () => {
+      try {
+        const response = await fetch(
+          `${apiBase}/api/memory/history?profile_id=${profileId}&limit=180`,
+        );
+        if (!response.ok) throw new Error("Could not load episodic history");
+        const result = await response.json() as MemoryHistoryState;
+        if (active) {
+          setMemoryHistory(result);
+          setMemoryError(result.worker_error ?? "");
+        }
+      } catch (error) {
+        if (active) {
+          setMemoryError(error instanceof Error ? error.message : "Could not load episodic history");
+        }
+      }
+    };
+    void loadHistory();
+    const timer = window.setInterval(() => void loadHistory(), 2000);
+    return () => {
+      active = false;
+      window.clearInterval(timer);
+    };
+  }, [activeView, profileId]);
+
+  const explainMemoryQuestion = async (event: FormEvent<HTMLFormElement>) => {
+    event.preventDefault();
+    setMemoryError("");
+    try {
+      const params = new URLSearchParams({
+        question: memoryQuestion,
+        profile_id: String(profileId),
+      });
+      const response = await fetch(`${apiBase}/api/memory/explain?${params}`);
+      const result = await response.json();
+      if (!response.ok) throw new Error(result.detail ?? "Could not explain the current state");
+      setMemoryAnswer(result.answer);
+    } catch (error) {
+      setMemoryError(error instanceof Error ? error.message : "Could not explain the current state");
+    }
+  };
 
   const loadPriors = useCallback(async (id: number) => {
     const response = await fetch(`${apiBase}/api/priors?profile_id=${id}`);
@@ -231,6 +386,13 @@ export default function App() {
       });
       const result = await response.json();
       if (!response.ok) throw new Error(result.detail ?? "Could not save profile settings");
+      if (cognitionSocketRef.current?.readyState === WebSocket.OPEN) {
+        cognitionSocketRef.current.send(JSON.stringify({
+          type: "profile",
+          profile_id: profileId,
+          refresh: true,
+        }));
+      }
       setProfileMessage("Profile settings saved locally.");
     } catch (error) {
       setProfileMessage(error instanceof Error ? error.message : "Could not save settings");
@@ -249,12 +411,12 @@ export default function App() {
           <span className="brand-mark">S</span>
           <div>
             <strong>SOMA-IWMT</strong>
-            <span>Phase 01 / Perception</span>
+            <span>Phase 03 / Memory</span>
           </div>
         </div>
 
         <nav aria-label="Primary navigation">
-          {(["Overview", "Sensors", "Profile"] as const).map((view) => (
+          {(["Overview", "Sensors", "Memory", "Profile"] as const).map((view) => (
             <button
               key={view}
               className={activeView === view ? "active" : ""}
@@ -290,9 +452,11 @@ export default function App() {
                 icon={<Cpu size={20} />}
                 label="Processor"
                 value={`${telemetry.cpuPercent.toFixed(1)}%`}
-                detail={telemetry.cpuTemperatureC === null
-                  ? "Temperature unavailable"
-                  : `${telemetry.cpuTemperatureC.toFixed(1)}°C`}
+                detail={telemetry.cpuTemperatureC !== null
+                  ? `${telemetry.cpuTemperatureC.toFixed(1)}°C`
+                  : telemetry.cpuThermalStressProxy !== null
+                    ? `Est. thermal stress ${Math.round(telemetry.cpuThermalStressProxy * 100)}% (CPU proxy)`
+                    : "Thermal reading unavailable"}
               />
               <MetricCard
                 icon={<BatteryCharging size={20} />}
@@ -316,7 +480,7 @@ export default function App() {
               />
             </section>
 
-            <section className="content-grid">
+            <section className="overview-grid" aria-label="Sensor inputs and cognition">
               <article className="panel camera-panel">
                 <div className="panel-heading">
                   <div>
@@ -344,6 +508,40 @@ export default function App() {
                     </span>
                   )}
                 </div>
+                <div className="vision-footer">
+                  <span>{telemetry.vision.detail}</span>
+                  <span>{telemetry.vision.processing_rate.toFixed(1)} FPS</span>
+                </div>
+              </article>
+
+              <article className="panel avatar-panel">
+                <div className="panel-heading">
+                  <div>
+                    <p className="eyebrow">PROCEDURAL EMBODIMENT</p>
+                    <h2>Active inference</h2>
+                  </div>
+                  <div className="sensor-badge">
+                    <StatusDot status={cognitionConnected ? "ready" : "offline"} />
+                    <span>
+                      {cognitionConnected
+                        ? `${cognition?.tick_hz ?? 10} Hz stream`
+                        : "reconnecting"}
+                    </span>
+                  </div>
+                </div>
+                {cognition ? (
+                  <ProceduralAvatar
+                    cognition={cognition}
+                  />
+                ) : (
+                  <div className="avatar-placeholder">
+                    {cognitionError || "Waiting for cognitive state"}
+                  </div>
+                )}
+                <div className="avatar-footer">
+                  <span>{cognition?.action.replaceAll("_", " ") ?? "No selected action"}</span>
+                  <ProceduralAudio action={cognition?.action ?? null} />
+                </div>
               </article>
 
               <article className="panel spectrum-panel">
@@ -363,6 +561,52 @@ export default function App() {
                   ))}
                 </div>
                 <p className="panel-caption">{telemetry.microphone.detail}</p>
+              </article>
+
+              <article className="panel cognition-panel">
+                <div className="panel-heading">
+                  <div>
+                    <p className="eyebrow">BELIEF & POLICY STATE</p>
+                    <h2>Attention schema</h2>
+                  </div>
+                  <span className="status-chip">
+                    {cognition?.attention_schema.focus_target.replaceAll("_", " ") ?? "waiting"}
+                  </span>
+                </div>
+                <div className="free-energy-grid">
+                  <div><span>Surprisal</span><strong>{cognition?.surprisal.toFixed(3) ?? "—"}</strong></div>
+                  <div><span>Variational FE · F</span><strong>{cognition?.variational_free_energy.toFixed(3) ?? "—"}</strong></div>
+                  <div><span>Expected FE · G</span><strong>{cognition?.expected_free_energy.toFixed(3) ?? "—"}</strong></div>
+                </div>
+                {cognition ? (
+                  <>
+                    <div className="belief-list">
+                      {Object.entries(cognition.beliefs).map(([factor, values]) => (
+                        <div className="belief-row" key={factor}>
+                          <span>{factor.replaceAll("_", " ")}</span>
+                          <div>
+                            {values.map((value, index) => (
+                              <span
+                                className="belief-bar"
+                                key={index}
+                                title={`${value.toFixed(3)}`}
+                                style={{ height: `${Math.max(4, value * 100)}%` }}
+                              />
+                            ))}
+                          </div>
+                          <strong>{Math.max(...values).toFixed(2)}</strong>
+                        </div>
+                      ))}
+                    </div>
+                    <p className="attention-detail">
+                      {cognition.attention_schema.cause_of_focus.replaceAll("_", " ")} ·{" "}
+                      {cognition.attention_schema.user_state.inferred_intent.replaceAll("_", " ")}
+                      {" · "}{cognition.compute_ms.toFixed(2)} ms / tick
+                    </p>
+                  </>
+                ) : (
+                  <p className="attention-detail">{cognitionError || "Beliefs are not yet available."}</p>
+                )}
               </article>
 
               <article className="panel trackpad-panel">
@@ -397,6 +641,7 @@ export default function App() {
                 {trackpadError && <p className="panel-caption error">{trackpadError}</p>}
               </article>
             </section>
+
           </>
         )}
 
@@ -432,6 +677,56 @@ export default function App() {
                 {telemetry.vision.processing_rate.toFixed(1)} processed FPS
               </span>
             </div>
+          </section>
+        )}
+
+        {activeView === "Memory" && (
+          <section className="memory-view">
+            <article className="panel memory-panel">
+              <div className="panel-heading">
+                <div>
+                  <p className="eyebrow">EPISODIC MEMORY</p>
+                  <h2>Ignition timeline</h2>
+                </div>
+                <span className="status-chip">
+                  {memoryHistory?.points.length ?? 0} samples
+                </span>
+              </div>
+              <MemoryTimeline history={memoryHistory} />
+              <div className="memory-stats">
+                <div><span>Aversive traces</span><strong>{memoryHistory?.aversive_episode_count ?? "—"}</strong></div>
+                <div><span>Recall similarity</span><strong>{memoryHistory?.last_recall_similarity.toFixed(3) ?? "—"}</strong></div>
+                <div><span>Lookup time</span><strong>{memoryHistory?.last_lookup_ms.toFixed(3) ?? "—"} ms</strong></div>
+                <div><span>Dropped samples</span><strong>{memoryHistory?.dropped_samples ?? "—"}</strong></div>
+              </div>
+              <p className="memory-note">
+                Ignition is recorded when F crosses above 2.5; only episodes above that threshold receive negative valence.
+              </p>
+            </article>
+            <article className="panel reporter-panel">
+              <div className="panel-heading">
+                <div>
+                  <p className="eyebrow">DETERMINISTIC REPORTER</p>
+                  <h2>Ask about current state</h2>
+                </div>
+              </div>
+              <form className="reporter-form" onSubmit={explainMemoryQuestion}>
+                <label htmlFor="memory-question">Question</label>
+                <div className="reporter-input">
+                  <input
+                    id="memory-question"
+                    value={memoryQuestion}
+                    maxLength={240}
+                    onChange={(event) => setMemoryQuestion(event.target.value)}
+                  />
+                  <button type="submit">Explain</button>
+                </div>
+              </form>
+              <p className="reporter-answer">
+                {memoryAnswer || "Answers use current focus, policy scores, free-energy values, and stored aversive traces. No language model is used."}
+              </p>
+              {memoryError && <p className="panel-caption error">{memoryError}</p>}
+            </article>
           </section>
         )}
 

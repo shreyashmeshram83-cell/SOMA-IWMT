@@ -1,6 +1,6 @@
 # SOMA-IWMT
 
-## Phase 1 — Local Setup
+## Local Setup
 
 Requirements: 64-bit Python 3.10, Node.js 20+, and Windows camera/microphone permissions.
 
@@ -27,9 +27,23 @@ npm run dev
 
 Open `http://localhost:5173`. Run backend tests with `.\run_tests.bat` from the `backend` directory.
 
-The local dashboard connects to the laptop webcam, microphone, system telemetry, and browser trackpad surface. If a hardware device is unavailable or permission is denied, the rest of the app remains available and that sensor reports its unavailable status. The profile screen manages local SQLite profile names and priors; it is **not password-protected authentication**.
+The local dashboard connects to the laptop webcam, microphone, system telemetry, and browser trackpad surface. If a hardware device is unavailable or permission is denied, the rest of the app remains available and that sensor reports its unavailable status. When CPU temperature sensors are unavailable, the dashboard shows a bounded CPU-load stress estimate, clearly distinguished from a measured temperature. The profile screen manages local SQLite profile names and priors; it is **not password-protected authentication**.
 
-Phase 1 API routes include `GET /api/health`, `GET /api/telemetry/metrics`, `GET /api/camera/stream`, `POST /auth/login`, `GET/POST /api/priors`, and `WS /ws/telemetry`.
+The backend setup script installs dependencies for the current phase. After updating the project, rerun it when `backend/requirements.txt` changes; rerun `npm install` when `frontend/package.json` changes.
+
+Phase 1 API routes include `GET /api/health`, `GET /api/telemetry/metrics`, `GET /api/camera/stream`, `POST /auth/login`, `GET/POST /api/priors`, and `WS /ws/telemetry`. Phase 3 adds `GET /api/memory/history` and the deterministic `GET /api/memory/explain` reporter.
+
+## Phase 2 — Active Inference & Procedural Embodiment
+
+Phase 2 implementation is complete. The backend runs a `pymdp` three-factor discrete POMDP at a 10 Hz target rate and exposes cognition separately from sensor telemetry at `WS /stream/cognition`. The stream carries the four discrete observations, three posterior belief vectors, selected action and policy scores, Attention Schema state, motor targets, and separate `surprisal`, `variational_free_energy` (F), and `expected_free_energy` (G) values. It loads the selected local profile's curiosity and stress priors from SQLite; profile selection and saving priors refresh the active model.
+
+Observation bins are derived deterministically from the existing vision, audio-energy, trackpad, CPU, and battery sensor values. The audio bins describe energy thresholds only; they do not recognize speech or emotion. Intent labels are heuristic social-presence/trackpad cues, not a Theory of Mind or SER classifier.
+
+The Overview page places a procedural full-body React Three Fiber avatar next to the vision input on desktop. Its gaze follows the motor targets; the rig adds articulated hands, blinking, breathing, and facial expressions driven by curiosity, fatigue, and startle. Audio observations can influence non-mouth avatar behavior, but audio-driven mouth synchronization is disabled. The optional curiosity chirp is synthesized in-browser with Web Audio and is disabled until the user enables audio. No prerecorded model, animation, or audio assets are used. Cognitive messages use a dedicated WebSocket, leaving `/ws/telemetry` unchanged.
+
+Validation: all 25 backend tests pass, including the warmed POMDP latency regression check (<12 ms). Recent reported warmed samples are approximately 1.5–2.0 ms per tick. The frontend production build succeeds after the latest UI changes; Vite reports a large-chunk warning but no build errors. The side-by-side layout has been visually checked, but sustained 60 FPS rendering has not been remeasured after the full-body avatar update.
+
+Phase 3 implementation is complete. The backend has a bounded asynchronous NumPy HDC memory worker, threshold-crossing ignition episode storage, aversive trace recall with a temporary POMDP preference bias, bounded background Dirichlet adaptation of `p(A)` and `p(B)`, and a deterministic history/reporter API with a dashboard timeline. Automated tests cover worker persistence, adaptation persistence and bounds, recall, and the <4 ms similarity gate. A local stress smoke test ran 100 cognition ticks alongside 50 SQLite `FULL` WAL checkpoints: maximum measured tick was 1.64 ms, p99 was 1.56 ms, and there were no checkpoint errors. Browser frame drops were not measured in that test.
 
 GitHub Actions runs backend tests and the frontend production build. Camera frame rate, microphone sample rate, and CPU utilization depend on local hardware and must be checked on the target laptop; CI does not claim those hardware benchmarks.
 
@@ -37,27 +51,29 @@ GitHub Actions runs backend tests and the frontend production build. Camera fram
 
 SOMA-IWMT is a bio-inspired, real-time computational cognitive architecture—not a system that possesses subjective consciousness, qualia, or human-like self-awareness.
 
-Concepts from Integrated World Modeling Theory (IWMT), Active Inference, Global Workspace Theory (GWT), Attention Schema Theory (AST), and Theory of Mind (ToM) are implemented strictly as lightweight engineering heuristics:
+Concepts from Integrated World Modeling Theory (IWMT), Active Inference, Global Workspace Theory (GWT), Attention Schema Theory (AST), and Theory of Mind (ToM) are implemented strictly as lightweight engineering heuristics or remain planned:
 
-- **Active Inference (pymdp):** Implemented as a compact discrete-state POMDP minimizing Variational and Expected Free Energy.
-- **Attention Schema:** Implemented as an explicit state-monitoring vector (`focus_target`, `salience_scores`, `internal_drives`) fed back as a discrete observation into the POMDP.
-- **Global Workspace Ignition:** Implemented as a thresholded event gate (`F` exceeding a dynamic threshold) that triggers asynchronous episodic logging and motor priority overrides.
-- **Theory of Mind:** Implemented as a supervised/heuristic multimodal classifier estimating user vocal affect and social engagement.
+- **Active Inference (`pymdp`):** Implemented as a compact discrete-state POMDP minimizing Variational and Expected Free Energy.
+- **Attention Schema:** Implemented as an explicit state-monitoring vector (`focus_target`, `salience_scores`, `internal_drives`) whose salience feeds back into the next belief update.
+- **Global Workspace Ignition:** Implemented as a threshold-crossing event log in Phase 3; motor overrides are not implemented.
+- **Theory of Mind:** Only coarse, explicitly heuristic social-presence and trackpad-interaction labels are currently exposed. SER and calibrated intent classification are not implemented.
 
-## Asynchronous Multi-Rate Execution Architecture
+## Current Multi-Rate Execution Architecture
 
-To prevent CPU/GPU contention, SOMA-IWMT does not run all sensors, inference, and database I/O inside a single 16 ms loop. It uses decoupled, multi-rate asynchronous workers communicating via thread-safe bounded ring buffers (`maxsize=1`, drop-oldest) and an `asyncio.Queue`.
+Sensors and cognition run at separate cadences. Current workers publish their latest values to shared sensor state; the 10 Hz cognition task snapshots that state and offloads the POMDP step to a worker thread. A bounded asynchronous queue offloads hypervector encoding, similarity lookup, and SQLite WAL episode/history writes from that tick. SER remains unimplemented.
 
-| Subsystem | Target Rate | Execution Context | Latency Budget |
-|---|---:|---|---:|
-| 3D Embodiment & Interpolation | 60 Hz (16.6 ms) | Browser (`requestAnimationFrame` + Three.js) | Under 8 ms render |
-| Trackpad & Audio FFT / Reflexes | 50 Hz (20 ms) | Dedicated Python Thread (`sounddevice`) / WS | Under 3 ms |
-| Vision (Laptop Webcam; Optional Phone) | 15–30 Hz (33–66 ms) | Dedicated Process/Thread (OpenCV + MediaPipe) | Under 15 ms |
-| Speech Emotion (SER) & Intent | 5 Hz (200 ms windows) | Async ONNX Worker Thread | Under 10 ms |
-| Active Inference POMDP Core | 10–20 Hz (50–100 ms) | Main Asyncio Cognitive Loop (`pymdp`) | Under 12 ms |
-| HDC Recall & SQLite Episodic Writes | Event-Driven (Async) | Background Worker (`asyncio.Queue`, SQLite WAL) | Non-blocking |
+| Subsystem | Current implementation | Cadence / status |
+|---|---|---|
+| 3D embodiment | React Three Fiber browser render loop | Browser animation loop; target is 60 FPS, sustained rate needs a current measurement |
+| Audio FFT | Dedicated `sounddevice` capture thread; 320 samples at 16 kHz per block | 50 Hz configured and unit-tested |
+| Vision | Separate camera-capture and vision threads; one-slot drop-oldest frame buffer; 320×240 inference with FaceMesh and Hands alternating | Camera requests up to 30 FPS; sustained rate depends on target hardware and remains to be measured |
+| Interoception | Dedicated `psutil` sampling thread | 1-second sampling interval by default |
+| Active inference POMDP | 10 Hz `asyncio` cognition task; model step offloaded with `asyncio.to_thread` | Automated warmed-step test enforces under 12 ms |
+| Episodic memory and recall | Bounded async worker; 4,096-bit NumPy hypervectors; indexed candidate retrieval followed by exact cosine scoring; SQLite WAL writes | Active; similarity gate tested against 10,000 stored traces |
+| Online Dirichlet adaptation | Bounded `p(A)`/`p(B)` concentrations, forgetting factor 0.01, background-only updates and SQLite persistence | Tests cover bounded concentrations, persistence, and consumption by the inference model; live long-run stability remains to be observed |
+| SER | Not implemented | Optional Phase 4 |
 
-The frontend interpolates (lerps/damps) incoming 10–20 Hz cognitive state vectors at a smooth 60 FPS, while immediate startle reflexes bypass the POMDP via a fast 50 Hz reflex bus.
+The browser renders the latest cognition state independently of the sensor workers. There is no separate 50 Hz reflex bus in the current implementation.
 
 ## Formal POMDP & Free Energy Specification
 
@@ -148,19 +164,19 @@ To guarantee under 12 ms belief updates on CPU, the discrete POMDP is bounded to
 - **A — Likelihood $P(o\vert{}s)$:** Initialized with domain-defined observation probabilities (e.g., `abrupt_startle` maps with $0.85$ probability to `startle_spike`).
 - **B — Transitions $P(s_{t+1}\vert{}s_t, a)$:** Encodes how actions alter states (e.g., `orient_gaze_to_motion` transitions `peripheral_motion` to `face_centered`; `throttle_low_power` reduces `fatigued_hot`).
 - **C — Log-Preferences $\ln P(o\vert{}C)$:** Encodes homeostatic drives (strong positive preference for nominal interoception and gentle stroke; strong negative preference for `high_cpu_or_low_bat` and `startle_spike`).
-- **D — Prior $P(s_0)$:** Loaded from SQLite per user profile and updated slowly via exponential moving average at session end.
+- **D — Prior $P(s_0)$:** Initialized from the selected profile's curiosity and stress-threshold values in SQLite. Automatic session-end or Dirichlet adaptation is not implemented; online adaptation is planned for Phase 3.
 
 ## Perception & Vision Pipelines
 
-### 4.1 Primary Eye (Laptop Webcam) & Optional Phone Camera (aiortc)
+### 4.1 Primary Eye (Laptop Webcam) & Planned Phone Camera
 
 #### Primary Default Eye (Laptop Webcam)
 
-The vision worker captures frames directly from the built-in laptop webcam (`cv2.VideoCapture(0)` at 640x480, 15–30 FPS) into a drop-oldest ring buffer (`maxsize=1`) consumed by OpenCV optical flow and MediaPipe Face/Hand Landmarkers.
+The vision worker captures frames directly from the built-in laptop webcam (`cv2.VideoCapture(0)` at 640x480, up to 30 FPS) into a drop-oldest ring buffer (`maxsize=1`). MediaPipe inference uses 320x240 frames and alternates FaceMesh and Hand Landmarker calls on successive frames, carrying forward the latest result from the other model; OpenCV optical flow still updates on each processed frame.
 
-#### Optional Phone Camera Input (WebRTC)
+#### Optional Phone Camera Input (Phase 4 — Planned)
 
-If the user optionally opens `/mobile-eye` on a smartphone on the same local LAN, the browser captures:
+The `/mobile-eye` page and WebRTC signaling routes are not implemented yet. The optional Phase 4 extension may let a phone on the same local network provide video through `aiortc`. The planned browser capture is:
 
 ```javascript
 getUserMedia({
@@ -172,54 +188,86 @@ getUserMedia({
 })
 ```
 
-and exchanges SDP Offer/Answer and ICE candidates via `POST /webrtc/offer` (or `WS /webrtc/signal`). FastAPI uses `aiortc` (`RTCPeerConnection`) to receive the `MediaStreamTrack` and seamlessly swap the ring buffer's video source from the laptop webcam to the phone camera. Disconnecting reverts immediately to the laptop webcam.
+The planned flow exchanges SDP Offer/Answer and ICE candidates, receives a media track through `aiortc`, and switches the vision source between phone and laptop camera.
 
-### 4.2 Speech Emotion Recognition (SER) & Intent Specification
+### 4.2 Audio Features and Optional Speech Emotion Recognition
 
-#### Audio Window & Feature Schema
+#### Current Audio Input
 
-200 ms sliding window (50% overlap, 16 kHz mono) extracting a 32-dimensional feature vector:
+The current audio worker processes 320-sample mono frames at 16 kHz (50 frames per second) and reports RMS energy plus a normalized 32-bin spectrum. Cognition bins audio energy heuristically; the current implementation does not recognize speech or infer emotion.
 
-- 13 MFCCs
-- 13 $\Delta$-MFCCs
-- Fundamental frequency ($F_0$ via YIN)
-- $F_0$ slope
-- RMS energy
-- Zero-crossing rate
-- Spectral centroid
-- Spectral rolloff
+#### Optional SER Upgrade (Phase 4 — Planned)
 
-#### Model & Training Data
+The following is a possible Phase 4 upgrade, not part of the current sensor pipeline:
 
-- **MVP Baseline:** Deterministic rule-based prosody classifier mapping calibrated $F_0$ variance, RMS thresholds, and spectral energy to the 5 states (`calm_warm`, `excited_curious`, `stressed_tense`, `frustrated_loud`, `playful`).
-- **Upgraded Model:** Compact 2-layer 1D-CNN trained offline on RAVDESS + CREMA-D datasets, exported to ONNX (`onnxruntime` CPU, under 5 ms).
-- **Confidence Calibration:** Raw logits pass through temperature scaling ($T$ tuned on validation split) so confidence in `user_state` reflects calibrated probability; predictions with confidence below 0.55 default to `neutral_ambiguous`.
+- Extract a richer feature set from overlapping 200 ms windows, such as MFCCs, pitch, RMS, zero-crossing rate, spectral centroid, and rolloff.
+- Optionally evaluate a compact model trained on RAVDESS/CREMA-D and exported to ONNX; confidence calibration would require a held-out validation set.
 
 #### Multimodal Intent Fusion
 
-Explicit weighted decision table combining calibrated SER output, MediaPipe head-pose yaw/pitch (`|yaw|` under 15° = eye contact), and trackpad velocity.
+SER-based intent fusion and head-pose cues are not implemented. They remain optional future work; current cognition uses audio-energy observations and trackpad input only.
 
-## Non-Blocking Episodic Memory (HDC + SQLite)
+## Development Roadmap & Verification Gates
 
-### Dimensionality & Speed
+### Phase 1: Sensory Infrastructure & Interoception — Implementation Complete (Hardware Gate Tuning)
 
-Uses 4,096-dimensional bipolar vectors (`int8`) via `torch-hd` / NumPy for sub-millisecond dot-product cosine similarity over up to 10,000 stored episodes.
+- **Deliverables:** FastAPI and WebSocket telemetry server, SQLite WAL profile/prior storage, MediaPipe face/hand landmark pipeline, 50 Hz audio FFT analyzer, interactive trackpad surface, and `psutil` hardware interoception.
+- **Current status:** 25/25 backend tests pass. A 15-second live sample measured audio at 50 Hz, camera capture averaging 15 FPS (14–16), and vision processing averaging 17 FPS (14.2–32.3), below the vision target. Whole-system CPU reported by `psutil` averaged 70.5% during that sample; this is not an app-only overhead measurement, so the CPU gate remains unverified.
+- **Gate targets:**
+  - Vision capture and landmark pipeline: **20–30 FPS** sustained on the target machine.
+  - Audio FFT stream: **50 Hz** sustained.
+  - System CPU overhead: **under 25%** during an idle-to-moderate baseline.
 
-### Async Isolation
+### Phase 2: Active Inference Loop & Procedural Embodiment — Core Complete (60 FPS Gate Waived)
 
-When Variational Free Energy $F$ exceeds the ignition threshold (with a 3-second cooldown), the cognitive loop enqueues an immutable snapshot into:
+- **Deliverables:** Three-factor POMDP (`Env Activity`, `User Engagement`, `Internal Homeostasis`), Attention Schema tracking, 10 Hz cognition stream, live dashboard telemetry for $F$, $G$, and surprisal, and a full-body articulated Three.js avatar.
+- **Current status:** The cognition stream and side-by-side vision/avatar layout are implemented. The warmed POMDP test enforces a **<12 ms** tick ceiling; live samples were about **2.6–5.4 ms/tick**. The production frontend build passes with no errors (Vite reports a large-chunk warning). Avatar rendering is tuned for lower GPU cost (1× pixel ratio, no MSAA or real-time shadows). The latest target-browser page-animation sample was **about 45.5 FPS**—below 60, but the user has waived that gate. This `requestAnimationFrame` measurement is not a direct GPU-completion measurement; the visual tradeoff is reduced smoothness. Audio-driven mouth synchronization is disabled.
+- **Gate targets:**
+  - POMDP tick latency: **<12 ms**, with no blocking I/O inside the cognitive loop.
+  - Frontend 3D avatar: **at least 60 FPS** sustained.
+  - Production frontend build: clean TypeScript and Vite build with zero errors.
 
-```python
-memory_queue = asyncio.Queue(maxsize=32)
-```
+### Phase 3: Episodic Memory, Aversive Recall & Online Adaptation — Implementation Complete
 
-A background worker handles hypervector binding, similarity search, and batched SQLite (WAL mode) inserts—guaranteeing zero database blocking in the cognitive loop.
+- **Current status:** The async memory worker, 4,096-bit NumPy hypervector encoding, bounded queue, SQLite WAL episode/history/adaptation persistence, aversive recall bias, bounded `p(A)`/`p(B)` updates, timeline, and deterministic reporter are implemented. Ignition is a rising edge of `F > 2.5` with a 3-second cooldown; only severe ignitions are stored as aversive traces. Automated behavior and latency checks pass. A local cognition/WAL-checkpoint stress smoke test passed; browser frame-drop measurement remains outstanding.
+- **Deliverables:**
+  1. **Non-blocking episodic memory worker:** An `asyncio.Queue` consumer binds sensory and affective state into 4,096-dimensional NumPy hypervectors and writes episodes to SQLite WAL on Global Workspace ignition events. A locality-sensitive candidate index narrows traces before exact cosine scoring.
+  2. **Aversive memory recall bias:** Tag episodes with high negative valence when ignition occurs with severe variational free energy ($F > 2.5$). On later ticks, query sensory hypervectors against stored aversive traces; similarity **above 0.78** injects a temporary aversive prior bias into the $C$-matrix before escalation, enabling pre-emptive pupil dilation, defensive posture, or cautious policy selection.
+  3. **Asynchronous Dirichlet adaptation (`p(A)` and `p(B)`):** Update observation-likelihood and state-transition concentration counts only in the background worker, never in the real-time POMDP tick. Bound updates with forgetting factor $\eta \in [0.005, 0.02]$ and concentration floors/ceilings. Implemented with $\eta=0.01$ and persisted profile-specific concentrations.
+  4. **Ignition timeline and deterministic state-to-text reporter:** Plot $F$, $G$, and ignition events; provide rule-based explanations of current focus, policy rationale, and episodic recall without an LLM.
+- **Gate targets:**
+  - Memory lookup and cosine similarity: **under 4 ms** per tick; tested against 10,000 stored traces.
+  - No frame drops or POMDP tick spikes during SQLite WAL checkpoint writes; local tick-latency smoke test passed, but browser frame drops were not measured.
 
-## Realistic Phased Roadmap (MVP-First)
+### Phase 4: Stretch Extensions — (Upgrade)
 
-| Phase | Duration | Deliverable & Empirical Validation Gate |
-|---|---|---|
-| **Phase 1: Core Infrastructure & Sensors** | Week 1 (Days 1–5) | FastAPI monorepo, SQLite WAL schema, Auth/Priors API, Laptop Webcam (MediaPipe) + Mic FFT + Trackpad + psutil workers with ring buffers. **Gate:** Sustained 30 FPS webcam vision + 50 Hz audio with under 25% CPU load. |
-| **Phase 2: Active Inference & 3D Embodiment (Core MVP)** | Week 2 (Days 6–10) | Concrete 3-factor pymdp POMDP ($F$ and $G$), Attention Schema state monitor, WebSocket `/stream/cognition`, React Three Fiber 60fps procedural rig + WebAudio formant synth. **Gate:** Under 12 ms POMDP tick time + smooth 60 FPS avatar reacting to face, voice spikes, and CPU load. |
-| **Phase 3: Telemetry, Memory & Testing (Submission Ready)** | Week 3 (Days 11–15) | Async HDC (4096-D) + SQLite episodic queue, Live BI Telemetry Dashboard (plotting $F$, $G$, salience, ignitions), Deterministic State-to-Text reporter, 10+ pytest unit/benchmark tests + GitHub Actions CI. **Gate:** All tests green + benchmark report verified. |
-| **Phase 4: Stretch Extensions (Optional)** | Week 4 (Optional) | Optional Phone aiortc WebRTC camera swap, ONNX RAVDESS/CREMA-D SER upgrade, Efference Copy echo filter, and DMN idle replay. |
+- ## Engineering Spec: Zero-LLM Situational Perception, Planning & Causal NLG Upgrade
+
+Upgrade SOMA-IWMT from raw telemetry logging to an autonomous, situationally aware cognitive agent without adding any LLMs or violating the `< 12 ms` POMDP tick budget.
+
+### a. Semantic Scene & Expression Extractor (`backend/app/sensors/scene_observer.py`)
+Extend the background vision worker to populate a structured `world_state` snapshot every tick:
+* **Facial Expression Geometry (from existing 478 MediaPipe Face Landmarks — ~0 ms overhead):**
+  * Compute Smile/Frown ratio (mouth corner offset vs. lip center $\rightarrow$ `smiling`, `frowning`, `neutral`).
+  * Compute Mouth Aspect Ratio (MAR $\rightarrow$ `speaking / surprised`, `closed`).
+  * Compute Eyebrow elevation/furrow ($\rightarrow$ `surprised`, `focused / furrowed`, `relaxed`).
+  * Compute Head Pose & Gaze (`yaw`, `pitch` $\rightarrow$ `looking directly at me`, `looking away`, `tilted`).
+* **Hand Gesture & Object Detection:**
+  * Classify finger extension landmarks into gestures (`open_palm`, `waving`, `closed_fist`, `none`).
+  * Run a quantized lightweight object detector (`efficientdet_lite0.tflite`, ~3–5 ms) every 3rd frame in the vision thread to detect common room objects (`person`, `cell phone`, `cup`, `book`, `bottle`, `laptop`, `chair`) with spatial positions (`near your hand`, `on the left`, `in the background`).
+  * Compute mean frame luminance (`dim indoor light`, `well-lit room`).
+
+### b. Multi-Step Temporal Horizon in Active Inference (`backend/app/cognition/`)
+* Increase `pymdp` planning horizon `policy_len` from `1` to `3` steps so Expected Free Energy ($G$) evaluates multi-step behavioral trajectories rather than single-tick reflexes:
+  * Social Investigation: `[TRACK_GAZE -> CHIRP_GREET -> LISTEN]`
+  * Self-Preservation / Recovery: `[RECOIL -> SOOTHE_POSTURE -> MONITOR_THERMAL]`
+  * Epistemic Exploration: `[SCAN_ROOM -> CHIRP_CURIOUS -> TRACK_GAZE]`
+
+### c. Compositional Causal Reporter & Autonomous Thought Stream (`backend/app/cognition/reporter.py`)
+Replace static database-style strings with a **Semantic Intent-Slot Router + Compositional Grammar**:
+* **Intent-Slot Routing:** Map free-form user questions (any phrasing or combined questions) onto cognitive facets: `VISION_OBJECTS`, `USER_EXPRESSION`, `INTERNAL_STATE`, `MEMORY_RECALL`, and `CAUSAL_WHY`.
+* **Qualitative Banding & First-Person Causal Chaining:**
+  * Map raw metrics to qualitative states (`similarity < 0.45` = unfamiliar, `0.45–0.78` = faint déjà vu, `>= 0.78` = sharp aversive recall; `F > 2.5` = startled; `fatigue > 0.6` = heavy load).
+  * Dynamically assemble first-person sentences from live `world_state`, winning $A_{schema}$ salience factor, and lowest-$G$ policy (e.g., describing detected room objects, the user's live facial expression, or why a posture shift occurred).
+* **Spontaneous Inner Monologue (Global Workspace Broadcast):**
+  * Whenever Global Workspace Ignition fires (`F > 2.5`, engagement drop, or recall similarity $> 0.65$), emit an unprompted first-person thought event over the WebSocket stream to display on the avatar panel, paired with subtle micro-behaviors (cursor glances, squinting under high $F$, chest sigh on CPU recovery).

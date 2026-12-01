@@ -21,7 +21,7 @@ def read_interoception() -> dict[str, float | bool | None]:
 
     try:
         sensors: dict[str, list[Any]] = psutil.sensors_temperatures()
-    except (AttributeError, NotImplementedError, OSError):
+    except (AttributeError, NotImplementedError, OSError, psutil.Error):
         sensors = {}
 
     cpu_temperature_values: list[float] = []
@@ -41,10 +41,16 @@ def read_interoception() -> dict[str, float | bool | None]:
     if not preferred_temperatures and len(sensors) == 1:
         preferred_temperatures = all_temperature_values
     cpu_temperature = max(preferred_temperatures) if preferred_temperatures else None
+    cpu_percent = float(psutil.cpu_percent(interval=None))
 
     return {
-        "cpu_percent": float(psutil.cpu_percent(interval=None)),
+        "cpu_percent": cpu_percent,
         "cpu_temperature_c": float(cpu_temperature) if cpu_temperature is not None else None,
+        "cpu_thermal_stress_proxy": (
+            None
+            if cpu_temperature is not None
+            else min(max(cpu_percent / 100, 0.0), 1.0)
+        ),
         "battery_percent": float(battery.percent) if battery is not None else None,
         "battery_charging": bool(battery.power_plugged) if battery is not None else None,
         "ram_percent": float(psutil.virtual_memory().percent),
