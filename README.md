@@ -71,7 +71,7 @@ Sensors and cognition run at separate cadences. Current workers publish their la
 | Active inference POMDP | 10 Hz `asyncio` cognition task; model step offloaded with `asyncio.to_thread` | Automated warmed-step test enforces under 12 ms |
 | Episodic memory and recall | Bounded async worker; 4,096-bit NumPy hypervectors; indexed candidate retrieval followed by exact cosine scoring; SQLite WAL writes | Active; similarity gate tested against 10,000 stored traces |
 | Online Dirichlet adaptation | Bounded `p(A)`/`p(B)` concentrations, forgetting factor 0.01, background-only updates and SQLite persistence | Tests cover bounded concentrations, persistence, and consumption by the inference model; live long-run stability remains to be observed |
-| SER | Not implemented | Optional Phase 4 |
+| SER | Not implemented | Phase 5 |
 
 The browser renders the latest cognition state independently of the sensor workers. There is no separate 50 Hz reflex bus in the current implementation.
 
