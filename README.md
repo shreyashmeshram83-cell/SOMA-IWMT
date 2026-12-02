@@ -170,23 +170,9 @@ To guarantee under 12 ms belief updates on CPU, the discrete POMDP is bounded to
 
 ### 4.1 Primary Eye (Laptop Webcam) & Planned Phone Camera
 
-#### Primary Default Eye (Laptop Webcam)
+#### Primary Eye (Laptop Webcam)
 
 The vision worker captures frames directly from the built-in laptop webcam (`cv2.VideoCapture(0)` at 640x480, up to 30 FPS) into a drop-oldest ring buffer (`maxsize=1`). MediaPipe inference uses 320x240 frames and alternates FaceMesh and Hand Landmarker calls on successive frames, carrying forward the latest result from the other model; OpenCV optical flow still updates on each processed frame.
-
-#### Optional Phone Camera Input (Phase 4 — Planned)
-
-The `/mobile-eye` page and WebRTC signaling routes are not implemented yet. The optional Phase 4 extension may let a phone on the same local network provide video through `aiortc`. The planned browser capture is:
-
-```javascript
-getUserMedia({
-  video: {
-    width: 640,
-    height: 480,
-    frameRate: 20
-  }
-})
-```
 
 The planned flow exchanges SDP Offer/Answer and ICE candidates, receives a media track through `aiortc`, and switches the vision source between phone and laptop camera.
 
