@@ -271,3 +271,11 @@ Replace static database-style strings with a **Semantic Intent-Slot Router + Com
   * Dynamically assemble first-person sentences from live `world_state`, winning $A_{schema}$ salience factor, and lowest-$G$ policy (e.g., describing detected room objects, the user's live facial expression, or why a posture shift occurred).
 * **Spontaneous Inner Monologue (Global Workspace Broadcast):**
   * Whenever Global Workspace Ignition fires (`F > 2.5`, engagement drop, or recall similarity $> 0.65$), emit an unprompted first-person thought event over the WebSocket stream to display on the avatar panel, paired with subtle micro-behaviors (cursor glances, squinting under high $F$, chest sigh on CPU recovery).
+ 
+### Phase 5: Self-Model, Affective Continuity & Dreaming (Zero-LLM, <12ms)
+(Not implemented yet)
+* **2-Min Dreaming:** Triggers after 120s of absence/camera-off; replays high-surprisal memories, simulates counterfactuals, and logs `[DREAM]` thoughts & memories (wakes `<50ms`).
+* **Self-Recognition:** Filters SOMA's own voice/motion to prevent self-startling.
+* **Mood Inertia & Circadian:** Blends slow mood decay with `psutil` hardware load and time-of-day alertness.
+* **Mistake Learning & Attention:** Penalizes actions in $p(B)$ when $F > 2.2$ and dynamically weights reliable sensors ($\gamma$).
+* **Epistemic Curiosity:** Runs async `Wikipedia-API`/DuckDuckGo lookups on unknown objects.
