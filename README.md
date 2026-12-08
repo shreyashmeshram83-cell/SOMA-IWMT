@@ -17,7 +17,7 @@ Start the backend in a terminal:
 .\run_backend.bat
 ```
 
-In a second terminal, start the frontend:
+In a second terminal, start frontend:
 
 ```powershell
 cd frontend
