@@ -38,6 +38,23 @@ class SensorState:
                 "processing_rate": 0.0,
                 "mediapipe_available": False,
                 "detail": "Vision worker not started",
+                "world_state": {
+                    "face_present": False,
+                    "mouth_state": "closed",
+                    "mouth_corner_state": "neutral",
+                    "eyebrow_state": "relaxed",
+                    "head_direction": "looking away",
+                    "head_yaw": 0.0,
+                    "head_pitch": 0.0,
+                    "hand_gesture": "none",
+                    "hand_position": "unknown",
+                    "lighting": "unknown",
+                    "mean_luminance": 0.0,
+                    "objects": [],
+                    "object_detail": "Object detector unavailable",
+                    "updated_at": 0.0,
+                    "unclassified_hand_item": False,
+                },
             },
         }
 

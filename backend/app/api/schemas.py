@@ -28,6 +28,55 @@ class MotorTargets(BaseModel):
     posture: Literal["soothe", "curious", "attentive"]
 
 
+class ThoughtEvent(BaseModel):
+    timestamp: str
+    text: str
+    trigger: Literal[
+        "free_energy",
+        "engagement_drop",
+        "recall",
+        "dream",
+        "dream_synthesis",
+        "dream_wake",
+        "knowledge",
+    ]
+    cooled_down: bool = True
+
+
+class WorldStatePayload(BaseModel):
+    face_present: bool = False
+    mouth_state: str = "closed"
+    mouth_corner_state: str = "neutral"
+    eyebrow_state: str = "relaxed"
+    head_direction: str = "looking away"
+    head_yaw: float = 0
+    head_pitch: float = 0
+    hand_gesture: str = "none"
+    hand_position: str = "unknown"
+    lighting: str = "unknown"
+    mean_luminance: float = 0
+    objects: list[dict[str, object]] = Field(default_factory=list)
+    object_detail: str = "No room-object data"
+    updated_at: float = 0
+    unclassified_hand_item: bool = False
+
+
+class ProactiveQuestionEvent(BaseModel):
+    type: Literal["PROACTIVE_QUESTION"] = "PROACTIVE_QUESTION"
+    timestamp: str
+    question: str
+    reason: Literal[
+        "unrecognized_hand_item",
+        "novel_object",
+        "sad_expression",
+        "memory_recall",
+        "surprise_spike",
+    ]
+    topic: str | None = None
+    emotion: str = "curious"
+    interjection: str = "huh"
+
+
 class CognitionPayload(BaseModel):
     model_config = ConfigDict(extra="forbid")
 
@@ -44,6 +93,10 @@ class CognitionPayload(BaseModel):
     memory_recall_similarity: float = Field(default=0, ge=0, le=1)
     aversive_recall_active: bool = False
     memory_lookup_ms: float = Field(default=0, ge=0)
+    sensory_precision: dict[str, float] = Field(default_factory=dict)
+    affect: dict[str, float] = Field(default_factory=dict)
+    self_generated_audio: bool = False
+    self_generated_motion: bool = False
     policy_scores: dict[str, float]
     action: Literal[
         "hold_idle",
@@ -54,6 +107,9 @@ class CognitionPayload(BaseModel):
     ]
     attention_schema: AttentionSchema
     motor_targets: MotorTargets
+    world_state: WorldStatePayload = Field(default_factory=WorldStatePayload)
+    policy_trajectory: list[str] = Field(default_factory=list)
+    thought_event: ThoughtEvent | None = None
 
 
 class MemoryHistoryPoint(BaseModel):
@@ -81,6 +137,56 @@ class MemoryHistoryResponse(BaseModel):
 class StateExplanationResponse(BaseModel):
     question: str
     answer: str
+    evidence: list[str] = Field(default_factory=list)
+    intent: str | None = None
+    nars_statement: str | None = None
+    knowledge_title: str | None = None
+    emotion: str | None = None
+    interjection: str | None = None
+
+
+class WikipediaLookupResponse(BaseModel):
+    title: str
+    summary: str
+    url: str
+
+
+class SelfOutputEvent(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    type: Literal["self_output"]
+    channel: Literal["audio", "avatar_motion"]
+    duration_ms: int = Field(ge=50, le=15000)
+
+
+class ThoughtLogEntry(BaseModel):
+    id: int
+    timestamp: str
+    trigger: str
+    text: str
+    f_value: float | None = None
+    recall_similarity: float | None = None
+    action: str | None = None
+
+
+class ThoughtLogResponse(BaseModel):
+    profile_id: int
+    thoughts: list[ThoughtLogEntry]
+
+
+class LearningCorrectionRequest(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    profile_id: int = Field(ge=1)
+    question: str = Field(min_length=1, max_length=240)
+    answer: str = Field(min_length=1, max_length=1000)
+    correction: str = Field(min_length=1, max_length=1000)
+    source_label: str | None = Field(default=None, max_length=80)
+    corrected_label: str | None = Field(default=None, max_length=80)
+
+
+class LearningCorrectionResponse(BaseModel):
+    accepted: bool
+    message: str
+    learned_object_label: str | None = None
 
 
 class ProfileSelection(BaseModel):
@@ -116,6 +222,7 @@ class VisionState(BaseModel):
     processing_rate: float
     mediapipe_available: bool
     detail: str
+    world_state: dict[str, object] = Field(default_factory=dict)
 
 
 class SensorStatePayload(BaseModel):

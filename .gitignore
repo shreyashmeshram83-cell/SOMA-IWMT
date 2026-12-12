@@ -10,6 +10,9 @@ dist/
 /data/soma.db
 /data/soma.db-shm
 /data/soma.db-wal
+backend/models/*.tflite
+backend/models/*.onnx
+backend/models/*.onnx.json
 
 # Local environment files; keep templates shareable.
 .env

@@ -29,7 +29,7 @@ HISTORY_LIMIT_PER_PROFILE = 10_000
 IGNITION_FREE_ENERGY_THRESHOLD = 2.5
 IGNITION_COOLDOWN_SECONDS = 3.0
 ADAPTATION_RATE = 0.01
-SIMILARITY_INDEX_BANDS = 16
+SIMILARITY_INDEX_BANDS = 8
 DIRICHLET_PRIOR_STRENGTH = 20.0
 DIRICHLET_MIN_CONCENTRATION = 0.1
 DIRICHLET_MAX_CONCENTRATION = 100.0
@@ -55,6 +55,9 @@ class MemoryTick:
     focus_target: str
     action: str
     ignition: bool
+    policy_scores: Mapping[str, float] | None = None
+    world_state: Mapping[str, Any] | None = None
+    semantic_terms: tuple[str, ...] = ()
 
 
 @dataclass(frozen=True)
@@ -104,6 +107,16 @@ def encode_hypervector(tick: MemoryTick) -> bytes:
             ("expected_free_energy", str(max(0, min(31, int(tick.expected_free_energy * 2))))),
             ("surprisal", str(max(0, min(31, int(tick.surprisal * 2))))),
         )
+    )
+    if tick.world_state:
+        features.extend(
+            (f"world:{key}", str(value))
+            for key, value in sorted(tick.world_state.items())
+            if isinstance(value, (str, int, float, bool))
+        )
+    features.extend(
+        ("knowledge_term", term.casefold())
+        for term in tick.semantic_terms
     )
 
     bundled = np.zeros(HYPERVECTOR_DIMENSIONS, dtype=np.int16)
@@ -202,6 +215,8 @@ def store_tick(
                             "action": tick.action,
                             "surprisal": tick.surprisal,
                             "expected_free_energy": tick.expected_free_energy,
+                            "policy_scores": tick.policy_scores or {},
+                            "world_state": tick.world_state or {},
                         }),
                         sqlite3.Binary(hypervector),
                         valence,
@@ -416,7 +431,9 @@ class EpisodicMemoryWorker:
                 self.queue.task_done()
 
     def _process_tick(self, tick: MemoryTick) -> tuple[MemoryRecall, int | None]:
-        if tick.profile_id in self._baseline:
+        with self._state_lock:
+            has_baseline = tick.profile_id in self._baseline
+        if has_baseline:
             self._adapt_dirichlet_parameters(tick)
         vectors = self._vectors.get(tick.profile_id)
         if vectors is None:
@@ -516,6 +533,7 @@ class EpisodicMemoryWorker:
             adapted_a[modality][index] += evidence_scale * weights
 
         previous = self._previous_ticks.get(tick.profile_id)
+        mistake_penalty = 0.0
         if previous is not None:
             previous_beliefs = {
                 "env_activity": np.asarray(previous.beliefs["env_activity"], dtype=np.float64),
@@ -526,12 +544,26 @@ class EpisodicMemoryWorker:
                 ),
             }
             action_index = _ACTION_INDEX[previous.action]
+            if tick.variational_free_energy > 2.2:
+                mistake_penalty = min(
+                    0.25,
+                    (tick.variational_free_energy - 2.2) * 0.08,
+                )
             for factor, factor_name in enumerate(factor_names):
                 transition_evidence = np.outer(
                     belief_vectors[factor_name],
                     previous_beliefs[factor_name],
                 )
                 adapted_b[factor][:, :, action_index] += evidence_scale * transition_evidence
+                if mistake_penalty:
+                    adapted_b[factor][:, :, action_index] -= (
+                        mistake_penalty * transition_evidence
+                    )
+                    adapted_b[factor] = np.clip(
+                        adapted_b[factor],
+                        DIRICHLET_MIN_CONCENTRATION,
+                        DIRICHLET_MAX_CONCENTRATION,
+                    )
 
         with closing(connect()) as connection:
             with connection:
@@ -551,6 +583,23 @@ class EpisodicMemoryWorker:
                         }),
                     ),
                 )
+                if previous is not None and tick.variational_free_energy > 2.2:
+                    connection.execute(
+                        """
+                        INSERT INTO action_outcomes(
+                            profile_id, timestamp, action, post_action_free_energy,
+                            penalty, context_hypervector
+                        ) VALUES (?, ?, ?, ?, ?, ?)
+                        """,
+                        (
+                            tick.profile_id,
+                            tick.timestamp,
+                            previous.action,
+                            tick.variational_free_energy,
+                            mistake_penalty,
+                            encode_hypervector(previous),
+                        ),
+                    )
         self._previous_ticks[tick.profile_id] = tick
         with self._state_lock:
             self._concentrations[tick.profile_id] = (adapted_a, adapted_b)

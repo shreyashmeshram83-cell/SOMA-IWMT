@@ -7,6 +7,25 @@ export interface SensorState {
   rate: string;
 }
 
+export interface DreamSynthesis {
+  id: number;
+  timestamp: string;
+  replay_count: number;
+  average_free_energy: number;
+  mean_policy_regret: number;
+  policy_weights: Record<string, number>;
+  summary: string;
+}
+
+export interface KnowledgeMemory {
+  id: number;
+  timestamp: string;
+  query: string;
+  title: string;
+  summary: string;
+  url: string;
+}
+
 export interface VisionTelemetry {
   face_count: number;
   hand_count: number;
@@ -16,6 +35,80 @@ export interface VisionTelemetry {
   processing_rate: number;
   mediapipe_available: boolean;
   detail: string;
+  world_state?: WorldState;
+}
+
+export interface DetectedObjectState {
+  label: string;
+  confidence: number;
+  position: string;
+  center_x: number;
+  center_y: number;
+}
+
+export interface WorldState {
+  face_present: boolean;
+  mouth_state: string;
+  mouth_corner_state: string;
+  eyebrow_state: string;
+  head_direction: string;
+  head_yaw: number;
+  head_pitch: number;
+  hand_gesture: string;
+  hand_position: string;
+  lighting: string;
+  mean_luminance: number;
+  objects: DetectedObjectState[];
+  object_detail: string;
+  updated_at: number;
+  unclassified_hand_item?: boolean;
+}
+
+export interface ProactiveQuestionEvent {
+  type: "PROACTIVE_QUESTION";
+  timestamp: string;
+  question: string;
+  reason: string;
+  topic?: string | null;
+  emotion: string;
+  interjection: string;
+}
+
+export interface ThoughtEvent {
+  timestamp: string;
+  text: string;
+  trigger:
+    | "free_energy"
+    | "engagement_drop"
+    | "recall"
+    | "dream"
+    | "dream_synthesis"
+    | "dream_wake"
+    | "knowledge";
+  cooled_down: boolean;
+}
+
+export interface ThoughtLogEntry {
+  id: number;
+  timestamp: string;
+  trigger: string;
+  text: string;
+  f_value: number | null;
+  recall_similarity: number | null;
+  action: string | null;
+}
+
+export interface ThoughtLogState {
+  profile_id: number;
+  thoughts: ThoughtLogEntry[];
+}
+
+export interface MemoryEpisode {
+  id: number;
+  timestamp: string;
+  free_energy: number;
+  valence: number;
+  snapshot: Record<string, unknown>;
 }
 
 export interface TelemetryState {
@@ -46,6 +139,23 @@ export type CognitionAction =
   | "enter_soothe_posture"
   | "throttle_low_power";
 
+export interface VoiceAudioChunk {
+  type: "VOICE_AUDIO";
+  utterance_id: string;
+  chunk_index: number;
+  total_chunks: number;
+  audio_base64: string;
+  mime_type: string;
+  sample_rate: number;
+  duration_ms: number;
+  text: string;
+  spoken_text: string;
+  emotion: string;
+  interjection: string;
+  length_scale: number;
+  engine: "piper" | "procedural_prosody";
+}
+
 export interface CognitionState {
   type: "cognition";
   timestamp: string;
@@ -64,6 +174,10 @@ export interface CognitionState {
   memory_recall_similarity: number;
   aversive_recall_active: boolean;
   memory_lookup_ms: number;
+  sensory_precision: Record<string, number>;
+  affect: Record<string, number>;
+  self_generated_audio: boolean;
+  self_generated_motion: boolean;
   policy_scores: Record<CognitionAction, number>;
   action: CognitionAction;
   attention_schema: {
@@ -85,6 +199,9 @@ export interface CognitionState {
     head_pitch: number;
     posture: "soothe" | "curious" | "attentive";
   };
+  world_state: WorldState;
+  policy_trajectory: string[];
+  thought_event: ThoughtEvent | null;
 }
 
 export interface MemoryHistoryPoint {

@@ -7,7 +7,12 @@ import numpy as np
 from fastapi.testclient import TestClient
 
 from app import database
-from app.main import app, audio_worker, interoception_worker, webcam_worker
+from app.main import (
+    app,
+    audio_worker,
+    interoception_worker,
+    webcam_worker,
+)
 from app.sensors.audio_fft import AudioFFTWorker, compute_audio_features
 from app.sensors import interoception
 from app.sensors.ring_buffer import DropOldestBuffer
@@ -66,6 +71,55 @@ def test_memory_history_and_deterministic_explanation_endpoints(client: TestClie
     explanation = client.get("/api/memory/explain?question=What+is+the+current+focus%3F")
     assert explanation.status_code == 200
     assert "answer" in explanation.json()
+    assert explanation.json()["evidence"]
+
+
+def test_wikipedia_search_route_stores_local_hypervector_memory(
+    client: TestClient,
+    monkeypatch,
+) -> None:
+    def fake_search(query: str) -> dict[str, str]:
+        assert query == "waveguide"
+        return {
+            "title": "Waveguide",
+            "summary": "A structure that guides waves.",
+            "url": "https://en.wikipedia.org/?curid=42",
+        }
+
+    monkeypatch.setattr("app.main.search_wikipedia", fake_search)
+
+    result = client.get(
+        "/api/knowledge/search?query=waveguide&profile_id=1"
+    )
+    memories = client.get("/api/memory/knowledge?profile_id=1")
+
+    assert result.status_code == 200
+    assert result.json()["title"] == "Waveguide"
+    assert memories.status_code == 200
+    assert memories.json()["memories"][0]["query"] == "waveguide"
+    assert memories.json()["memories"][0]["summary"] == "A structure that guides waves."
+
+
+def test_thought_log_and_learning_correction_endpoints(client: TestClient) -> None:
+    thoughts = client.get("/api/thoughts?profile_id=1&limit=20")
+    assert thoughts.status_code == 200
+    assert set(thoughts.json()) == {"profile_id", "thoughts"}
+    assert len(thoughts.json()["thoughts"]) <= 20
+
+    correction = client.post(
+        "/api/learning/correction",
+        json={
+            "profile_id": 1,
+            "question": "What object is in the image?",
+            "answer": "I see a person.",
+            "correction": "It is a laptop.",
+            "source_label": "person",
+            "corrected_label": "laptop",
+        },
+    )
+    assert correction.status_code == 200
+    assert correction.json()["accepted"] is True
+    assert correction.json()["learned_object_label"] == "laptop"
 
 
 def test_metrics_schema_and_offline_sensors(client: TestClient) -> None:

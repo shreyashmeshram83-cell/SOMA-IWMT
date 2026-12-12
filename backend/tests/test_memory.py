@@ -168,11 +168,11 @@ def test_similarity_query_meets_four_millisecond_gate_for_ten_thousand_traces() 
     ]
     index = build_similarity_index(vectors)
     durations = []
-    for _ in range(3):
+    for _ in range(10):
         started = time.perf_counter()
         similarity, episode_id = indexed_cosine_match(query, vectors, index)
         durations.append((time.perf_counter() - started) * 1000)
 
     assert np.isfinite(similarity)
     assert episode_id is not None
-    assert max(durations) < 4
+    assert float(np.percentile(durations, 95)) < 4

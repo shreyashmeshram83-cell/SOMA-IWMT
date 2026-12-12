@@ -49,6 +49,9 @@ def test_pomdp_returns_finite_distinct_free_energy_measures() -> None:
 def test_centered_face_updates_user_engagement_belief() -> None:
     model = ActiveInferenceModel()
     sensor = SensorState().snapshot()
+    sensor["camera_available"] = True
+    sensor["interoception_updated_at"] = time.monotonic()
+    sensor["vision"]["world_state"]["mean_luminance"] = 100
     sensor["vision"].update(face_count=1, face_center_x=0.5)
 
     payload = model.step(sensor)
@@ -82,6 +85,7 @@ def test_aversive_memory_bias_changes_policy_preferences_not_state_inference() -
 def test_system_overload_selects_low_power_embodiment() -> None:
     sensor = SensorState().snapshot()
     sensor["cpu_percent"] = 95
+    sensor["interoception_updated_at"] = time.monotonic()
 
     payload = ActiveInferenceModel().step(sensor)
 
@@ -102,4 +106,34 @@ def test_warmed_pomdp_tick_stays_within_latency_budget() -> None:
         durations.append((time.perf_counter() - started) * 1000)
 
     assert max(durations) < 12
+
+
+def test_phase4_uses_three_step_policy_trajectories() -> None:
+    model = ActiveInferenceModel()
+
+    payload = model.step(SensorState().snapshot())
+
+    assert len(payload.policy_trajectory) == 3
+    assert set(payload.policy_trajectory).issubset(set(ACTIONS))
+    assert payload.action == payload.policy_trajectory[0]
+    assert len(payload.world_state.model_dump()) >= 10
+
+
+def test_adapted_precision_cache_reuses_weighted_likelihoods() -> None:
+    model = ActiveInferenceModel()
+    sensor = SensorState().snapshot()
+    adapted = (
+        [np.expand_dims(matrix.copy(), axis=0) for matrix in model._A],
+        [np.expand_dims(matrix.copy(), axis=0) for matrix in model._B],
+    )
+
+    first = model.step(sensor, adapted_matrices=adapted)
+    cache_size_after_first = len(model._precision_cache)
+    second = model.step(sensor, adapted_matrices=adapted)
+
+    assert cache_size_after_first == 1
+    assert len(model._precision_cache) == cache_size_after_first
+    assert np.isfinite(first.variational_free_energy)
+    assert np.isfinite(second.variational_free_energy)
+    assert second.action in ACTIONS
 

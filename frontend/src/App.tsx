@@ -5,19 +5,30 @@ import {
   BatteryCharging,
   Camera,
   Cpu,
+  Globe2,
+  MessageCircle,
   Mic2,
   MousePointer2,
   Radio,
+  Send,
   SlidersHorizontal,
+  Sparkles,
+  Trash2,
   WifiOff,
 } from "lucide-react";
 import ProceduralAudio from "./ProceduralAudio";
 import ProceduralAvatar from "./ProceduralAvatar";
 import type {
   CognitionState,
+  MemoryEpisode,
   MemoryHistoryState,
+  DreamSynthesis,
+  KnowledgeMemory,
+  ProactiveQuestionEvent,
   SensorState,
   TelemetryState,
+  ThoughtLogState,
+  VoiceAudioChunk,
 } from "./types/cognition";
 
 const offlineSensor: SensorState = {
@@ -59,6 +70,18 @@ const initialTelemetry: TelemetryState = {
 
 const apiBase = `${window.location.protocol}//${window.location.hostname}:8000`;
 
+interface ChatMessage {
+  id: string;
+  role: "user" | "assistant";
+  content: string;
+  timestamp: string;
+  evidence?: string[];
+  sourceUrl?: string;
+  intent?: string | null;
+  narsStatement?: string | null;
+  knowledgeTitle?: string | null;
+}
+
 function MetricCard({
   icon,
   label,
@@ -88,18 +111,19 @@ function StatusDot({ status }: { status: SensorState["status"] }) {
 
 function MemoryTimeline({ history }: { history: MemoryHistoryState | null }) {
   const points = history?.points ?? [];
-  const maximum = Math.max(
-    1,
-    ...points.flatMap((point) => [
-      point.variational_free_energy,
-      point.expected_free_energy,
-    ]),
-  );
+  const allValues = points.flatMap((point) => [
+    point.variational_free_energy,
+    point.expected_free_energy,
+  ]);
+  const minimum = Math.min(0, ...allValues);
+  const maximum = Math.max(1, ...allValues);
+  const span = Math.max(1e-6, maximum - minimum);
+  const toY = (value: number) => 188 - ((value - minimum) / span) * 156;
   const line = (field: "variational_free_energy" | "expected_free_energy") =>
     points
       .map((point, index) => {
         const x = points.length < 2 ? 320 : 24 + (index / (points.length - 1)) * 592;
-        const y = 188 - (point[field] / maximum) * 156;
+        const y = toY(point[field]);
         return `${x},${y}`;
       })
       .join(" ");
@@ -119,7 +143,7 @@ function MemoryTimeline({ history }: { history: MemoryHistoryState | null }) {
           {points.map((point, index) => {
             if (!point.ignition) return null;
             const x = points.length < 2 ? 320 : 24 + (index / (points.length - 1)) * 592;
-            const y = 188 - (point.variational_free_energy / maximum) * 156;
+            const y = toY(point.variational_free_energy);
             return <circle key={`${point.timestamp}-${index}`} cx={x} cy={y} r="4" className="chart-ignition" />;
           })}
         </svg>
@@ -138,7 +162,7 @@ export default function App() {
   const [cognition, setCognition] = useState<CognitionState | null>(null);
   const [cognitionConnected, setCognitionConnected] = useState(false);
   const [cognitionError, setCognitionError] = useState("");
-  const [activeView, setActiveView] = useState<"Overview" | "Sensors" | "Memory" | "Profile">("Overview");
+  const [activeView, setActiveView] = useState<"Overview" | "Chat" | "Sensors" | "Memory" | "Profile">("Overview");
   const [profileName, setProfileName] = useState("Default");
   const [profileId, setProfileId] = useState(1);
   const [curiosity, setCuriosity] = useState(0.5);
@@ -149,11 +173,56 @@ export default function App() {
   const [memoryQuestion, setMemoryQuestion] = useState("Why did SOMA choose this policy?");
   const [memoryAnswer, setMemoryAnswer] = useState("");
   const [memoryError, setMemoryError] = useState("");
+  const [thoughtLog, setThoughtLog] = useState<ThoughtLogState | null>(null);
+  const [memoryEpisodes, setMemoryEpisodes] = useState<MemoryEpisode[]>([]);
+  const [dreamSyntheses, setDreamSyntheses] = useState<DreamSynthesis[]>([]);
+  const [knowledgeMemories, setKnowledgeMemories] = useState<KnowledgeMemory[]>([]);
+  const [correctionText, setCorrectionText] = useState("");
+  const [sourceObjectLabel, setSourceObjectLabel] = useState("");
+  const [correctedObjectLabel, setCorrectedObjectLabel] = useState("");
+  const [chatMessages, setChatMessages] = useState<ChatMessage[]>([]);
+  const [chatDraft, setChatDraft] = useState("");
+  const [chatPending, setChatPending] = useState(false);
+  const [chatError, setChatError] = useState("");
+  const [voiceEnabled, setVoiceEnabled] = useState(false);
+  const [voiceEmotion, setVoiceEmotion] = useState<string | null>(null);
+  const voiceChunkHandlerRef = useRef<((chunk: VoiceAudioChunk) => void) | null>(null);
+  const speechAmplitudeRef = useRef(0);
+  const chatEndRef = useRef<HTMLDivElement | null>(null);
   const socketRef = useRef<WebSocket | null>(null);
   const reconnectTimerRef = useRef<number | null>(null);
   const cognitionSocketRef = useRef<WebSocket | null>(null);
   const cognitionReconnectRef = useRef<number | null>(null);
   const lastTrackpadSendRef = useRef(0);
+  const markSelfOutput = useCallback((channel: "audio" | "avatar_motion", durationMs: number) => {
+    const socket = socketRef.current;
+    if (socket?.readyState === WebSocket.OPEN) {
+      socket.send(JSON.stringify({
+        type: "self_output",
+        channel,
+        duration_ms: durationMs,
+      }));
+    }
+  }, []);
+
+  useEffect(() => {
+    setChatMessages([]);
+    setChatError("");
+    setChatDraft("");
+  }, [profileId]);
+
+  useEffect(() => {
+    if (activeView === "Chat") {
+      chatEndRef.current?.scrollIntoView({ behavior: "smooth", block: "end" });
+    }
+  }, [activeView, chatMessages, chatPending]);
+
+  useEffect(() => {
+    const action = cognition?.action;
+    if (action && action !== "hold_idle") {
+      markSelfOutput("avatar_motion", 450);
+    }
+  }, [cognition?.action, markSelfOutput]);
 
   useEffect(() => {
     let active = true;
@@ -248,6 +317,29 @@ export default function App() {
           setCognitionError(payload.detail);
           return;
         }
+        if (payload.type === "VOICE_AUDIO") {
+          voiceChunkHandlerRef.current?.(payload as VoiceAudioChunk);
+          return;
+        }
+        if (payload.type === "PROACTIVE_QUESTION") {
+          const proactive = payload as ProactiveQuestionEvent;
+          setVoiceEmotion(proactive.emotion);
+          setChatMessages((current) => [
+            ...current,
+            {
+              id: `${Date.now()}-proactive`,
+              role: "assistant",
+              content: proactive.question,
+              timestamp: proactive.timestamp,
+              intent: `CURIOSITY · ${proactive.reason.toUpperCase()}`,
+              knowledgeTitle: proactive.topic ?? undefined,
+              evidence: [
+                `Spontaneous curiosity trigger: ${proactive.reason}`,
+              ],
+            },
+          ]);
+          return;
+        }
         setCognitionError("");
         setCognition(payload as CognitionState);
       };
@@ -291,6 +383,104 @@ export default function App() {
     };
   }, [activeView, profileId]);
 
+  useEffect(() => {
+    if (activeView !== "Memory") return;
+    let active = true;
+    const loadKnowledge = async () => {
+      try {
+        const response = await fetch(
+          `${apiBase}/api/memory/knowledge?profile_id=${profileId}&limit=20`,
+        );
+        if (!response.ok) throw new Error("Could not load Wikipedia memory");
+        const result = await response.json() as { memories: KnowledgeMemory[] };
+        if (active) setKnowledgeMemories(result.memories);
+      } catch (error) {
+        if (active) {
+          setMemoryError(error instanceof Error ? error.message : "Could not load Wikipedia memory");
+        }
+      }
+    };
+    void loadKnowledge();
+    const timer = window.setInterval(() => void loadKnowledge(), 5000);
+    return () => {
+      active = false;
+      window.clearInterval(timer);
+    };
+  }, [activeView, profileId]);
+
+  useEffect(() => {
+    if (activeView !== "Memory") return;
+    let active = true;
+    const loadDreams = async () => {
+      try {
+        const response = await fetch(
+          `${apiBase}/api/memory/dreams?profile_id=${profileId}&limit=20`,
+        );
+        if (!response.ok) throw new Error("Could not load dream consolidation log");
+        const result = await response.json() as { syntheses: DreamSynthesis[] };
+        if (active) setDreamSyntheses(result.syntheses);
+      } catch (error) {
+        if (active) {
+          setMemoryError(error instanceof Error ? error.message : "Could not load dream consolidation log");
+        }
+      }
+    };
+    void loadDreams();
+    const timer = window.setInterval(() => void loadDreams(), 5000);
+    return () => {
+      active = false;
+      window.clearInterval(timer);
+    };
+  }, [activeView, profileId]);
+
+  useEffect(() => {
+    let active = true;
+    const loadThoughts = async () => {
+      try {
+        const response = await fetch(`${apiBase}/api/thoughts?profile_id=${profileId}&limit=20`);
+        if (!response.ok) throw new Error("Could not load thought log");
+        const result = await response.json() as ThoughtLogState;
+        if (active) setThoughtLog(result);
+      } catch {
+        if (active) setThoughtLog({ profile_id: profileId, thoughts: [] });
+      }
+    };
+    void loadThoughts();
+    const timer = window.setInterval(() => void loadThoughts(), 2000);
+    return () => {
+      active = false;
+      window.clearInterval(timer);
+    };
+  }, [profileId]);
+
+  useEffect(() => {
+    if (activeView !== "Memory") return;
+    let active = true;
+    const loadEpisodes = async () => {
+      try {
+        const response = await fetch(`${apiBase}/api/memory/episodes?profile_id=${profileId}&limit=20`);
+        if (!response.ok) throw new Error("Could not load episodic memory");
+        const result = await response.json() as { episodes: MemoryEpisode[] };
+        if (active) setMemoryEpisodes(result.episodes);
+      } catch (error) {
+        if (active) setMemoryError(error instanceof Error ? error.message : "Could not load episodic memory");
+      }
+    };
+    void loadEpisodes();
+    const timer = window.setInterval(() => void loadEpisodes(), 3000);
+    return () => {
+      active = false;
+      window.clearInterval(timer);
+    };
+  }, [activeView, profileId]);
+
+  useEffect(() => {
+    const socket = cognitionSocketRef.current;
+    if (socket?.readyState === WebSocket.OPEN) {
+      socket.send(JSON.stringify({ type: "voice_pref", enabled: voiceEnabled }));
+    }
+  }, [voiceEnabled, cognitionConnected]);
+
   const explainMemoryQuestion = async (event: FormEvent<HTMLFormElement>) => {
     event.preventDefault();
     setMemoryError("");
@@ -298,13 +488,116 @@ export default function App() {
       const params = new URLSearchParams({
         question: memoryQuestion,
         profile_id: String(profileId),
+        speak: String(voiceEnabled),
       });
       const response = await fetch(`${apiBase}/api/memory/explain?${params}`);
       const result = await response.json();
       if (!response.ok) throw new Error(result.detail ?? "Could not explain the current state");
       setMemoryAnswer(result.answer);
+      if (result.emotion) setVoiceEmotion(result.emotion);
     } catch (error) {
       setMemoryError(error instanceof Error ? error.message : "Could not explain the current state");
+    }
+  };
+
+  const askChatQuestion = async (question: string, mode: "soma" | "wikipedia" = "soma") => {
+    const trimmedQuestion = question.trim();
+    if (!trimmedQuestion || chatPending) return;
+
+    const timestamp = new Date().toISOString();
+    const userMessage: ChatMessage = {
+      id: `${Date.now()}-user`,
+      role: "user",
+      content: trimmedQuestion,
+      timestamp,
+    };
+    setChatMessages((current) => [...current, userMessage]);
+    setChatDraft("");
+    setChatError("");
+    setChatPending(true);
+    try {
+      const params = mode === "wikipedia"
+        ? new URLSearchParams({
+            query: trimmedQuestion,
+            profile_id: String(profileId),
+          })
+        : new URLSearchParams({
+            question: trimmedQuestion,
+            profile_id: String(profileId),
+            speak: String(voiceEnabled),
+          });
+      const endpoint = mode === "wikipedia"
+        ? `${apiBase}/api/knowledge/search?${params}`
+        : `${apiBase}/api/memory/explain?${params}`;
+      const response = await fetch(endpoint);
+      const result = await response.json();
+      if (!response.ok) {
+        throw new Error(result.detail ?? (mode === "wikipedia"
+          ? "Wikipedia search failed"
+          : "SOMA could not answer this question"));
+      }
+      setChatMessages((current) => [
+        ...current,
+        {
+          id: `${Date.now()}-assistant`,
+          role: "assistant",
+          content: mode === "wikipedia"
+            ? `${result.title}\n\n${result.summary}`
+            : result.answer,
+          timestamp: new Date().toISOString(),
+          evidence: mode === "wikipedia"
+            ? ["External Wikipedia summary; only the topic entered above was sent to Wikipedia."]
+            : result.evidence,
+          sourceUrl: mode === "wikipedia" ? result.url : undefined,
+          intent: mode === "soma" ? result.intent : undefined,
+          narsStatement: mode === "soma" ? result.nars_statement : undefined,
+          knowledgeTitle: mode === "soma" ? result.knowledge_title : undefined,
+        },
+      ]);
+    } catch (error) {
+      setChatError(error instanceof Error ? error.message : "SOMA could not answer this question");
+    } finally {
+      setChatPending(false);
+    }
+  };
+
+  const submitChatQuestion = (event: FormEvent<HTMLFormElement>) => {
+    event.preventDefault();
+    void askChatQuestion(chatDraft);
+  };
+
+  const searchChatWikipedia = () => {
+    void askChatQuestion(chatDraft, "wikipedia");
+  };
+
+  const submitLearningCorrection = async (event: FormEvent<HTMLFormElement>) => {
+    event.preventDefault();
+    setMemoryError("");
+    try {
+      const response = await fetch(`${apiBase}/api/learning/correction`, {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          profile_id: profileId,
+          question: memoryQuestion,
+          answer: memoryAnswer || "No previous answer was available.",
+          correction: correctionText,
+          source_label: sourceObjectLabel || null,
+          corrected_label: correctedObjectLabel || null,
+        }),
+      });
+      const result = await response.json();
+      if (!response.ok) {
+        const detail = typeof result.detail === "string"
+          ? result.detail
+          : "The correction fields are incomplete";
+        throw new Error(detail);
+      }
+      setMemoryAnswer(correctionText);
+      setMemoryError("");
+      setCorrectionText("");
+    } catch (error) {
+      setMemoryError(error instanceof Error ? error.message : "Could not store correction");
     }
   };
 
@@ -411,21 +704,36 @@ export default function App() {
           <span className="brand-mark">S</span>
           <div>
             <strong>SOMA-IWMT</strong>
-            <span>Phase 03 / Memory</span>
+            <span>Phase 06 / Causal NLG</span>
           </div>
         </div>
 
         <nav aria-label="Primary navigation">
-          {(["Overview", "Sensors", "Memory", "Profile"] as const).map((view) => (
+          {(["Overview", "Chat", "Sensors", "Memory", "Profile"] as const).map((view) => (
             <button
               key={view}
               className={activeView === view ? "active" : ""}
               onClick={() => setActiveView(view)}
             >
+              {view === "Chat" && <MessageCircle size={15} aria-hidden="true" />}
               {view}
             </button>
           ))}
         </nav>
+
+        <div className="sidebar-audio">
+          <ProceduralAudio
+            action={cognition?.action ?? null}
+            onSelfOutput={markSelfOutput}
+            enabled={voiceEnabled}
+            onEnableChange={setVoiceEnabled}
+            onRegisterVoiceHandler={(handler) => {
+              voiceChunkHandlerRef.current = handler;
+            }}
+            speechAmplitudeRef={speechAmplitudeRef}
+            onVoiceEmotion={setVoiceEmotion}
+          />
+        </div>
 
         <div className={`connection ${telemetry.connected ? "online" : "offline"}`}>
           {telemetry.connected ? <Radio size={16} /> : <WifiOff size={16} />}
@@ -512,6 +820,15 @@ export default function App() {
                   <span>{telemetry.vision.detail}</span>
                   <span>{telemetry.vision.processing_rate.toFixed(1)} FPS</span>
                 </div>
+                {telemetry.vision.world_state && (
+                  <div className="world-state-footer">
+                    <span>{telemetry.vision.world_state.head_direction}</span>
+                    <span>{telemetry.vision.world_state.mouth_corner_state} mouth</span>
+                    <span>{telemetry.vision.world_state.hand_gesture}</span>
+                    <span>{telemetry.vision.world_state.lighting}</span>
+                    <span>{telemetry.vision.world_state.object_detail}</span>
+                  </div>
+                )}
               </article>
 
               <article className="panel avatar-panel">
@@ -532,6 +849,8 @@ export default function App() {
                 {cognition ? (
                   <ProceduralAvatar
                     cognition={cognition}
+                    speechAmplitudeRef={speechAmplitudeRef}
+                    voiceEmotion={voiceEmotion}
                   />
                 ) : (
                   <div className="avatar-placeholder">
@@ -540,8 +859,86 @@ export default function App() {
                 )}
                 <div className="avatar-footer">
                   <span>{cognition?.action.replaceAll("_", " ") ?? "No selected action"}</span>
-                  <ProceduralAudio action={cognition?.action ?? null} />
+                  <span className="status-chip">
+                    {voiceEmotion ? `Mood: ${voiceEmotion}` : voiceEnabled ? "Voice ready" : "Voice muted"}
+                  </span>
                 </div>
+                {cognition?.thought_event && (
+                  <div className="thought-event">
+                    <span>{cognition.thought_event.trigger.replaceAll("_", " ")}</span>
+                    <p>{cognition.thought_event.text}</p>
+                  </div>
+                )}
+              </article>
+
+              <article className="panel overview-reporter-panel">
+                <div className="panel-heading">
+                  <div>
+                    <p className="eyebrow">DETERMINISTIC REPORTER</p>
+                    <h2>Ask about current state</h2>
+                  </div>
+                </div>
+                <form className="reporter-form" onSubmit={explainMemoryQuestion}>
+                  <label htmlFor="overview-memory-question">Question</label>
+                  <div className="reporter-input">
+                    <input
+                      id="overview-memory-question"
+                      value={memoryQuestion}
+                      maxLength={240}
+                      onChange={(event) => setMemoryQuestion(event.target.value)}
+                    />
+                    <button type="submit">Explain</button>
+                  </div>
+                </form>
+                <p className="reporter-answer">
+                  {memoryAnswer || "Ask about the scene, expression, current state, memory, or policy."}
+                </p>
+                {memoryError && <p className="panel-caption error">{memoryError}</p>}
+              </article>
+
+              <article className="panel thought-log-panel">
+                <div className="panel-heading">
+                  <div>
+                    <p className="eyebrow">EVIDENCE-BASED DECISION TRACE</p>
+                    <h2>Latest 20 notes</h2>
+                  </div>
+                  <span className="status-chip">
+                    {thoughtLog?.thoughts.length ?? 0} stored
+                  </span>
+                </div>
+                <div className="thought-log-list">
+                  {[...(thoughtLog?.thoughts ?? [])].reverse().slice(0, 20).map((thought) => (
+                    <div className="thought-log-row" key={thought.id}>
+                      <span className="thought-trigger">
+                        {thought.trigger === "free_energy"
+                          ? "Prediction mismatch"
+                          : thought.trigger === "recall"
+                            ? "Memory match"
+                            : thought.trigger === "dream"
+                              ? "Dream mode"
+                              : thought.trigger === "dream_synthesis"
+                                ? "Dream synthesis"
+                                : thought.trigger === "dream_wake"
+                                  ? "Dream wake"
+                                  : thought.trigger === "knowledge"
+                                    ? "Knowledge recall"
+                                    : "Engagement shift"}
+                      </span>
+                      <p>{thought.text}</p>
+                      <time>{new Date(thought.timestamp).toLocaleTimeString([], {
+                        hour: "2-digit",
+                        minute: "2-digit",
+                        second: "2-digit",
+                      })}</time>
+                    </div>
+                  ))}
+                  {(!thoughtLog || thoughtLog.thoughts.length === 0) && (
+                    <p className="panel-caption">Waiting for the next cognition thought event.</p>
+                  )}
+                </div>
+                <p className="thought-log-disclaimer">
+                  Short summaries of measured model signals and policy scores—not subjective thoughts or hidden chain-of-thought.
+                </p>
               </article>
 
               <article className="panel spectrum-panel">
@@ -680,6 +1077,208 @@ export default function App() {
           </section>
         )}
 
+        {activeView === "Chat" && (
+          <div className="chat-workspace">
+          <aside className="chat-avatar-panel panel" aria-label="SOMA model avatar">
+            <div className="chat-avatar-heading">
+              <p className="eyebrow">EMBODIED AGENT</p>
+              <h2>SOMA</h2>
+            </div>
+            <div className="chat-avatar-stage">
+              {cognition
+                ? (
+                  <ProceduralAvatar
+                    cognition={cognition}
+                    speechAmplitudeRef={speechAmplitudeRef}
+                    voiceEmotion={voiceEmotion}
+                  />
+                )
+                : <p className="panel-caption">Waiting for the live avatar state.</p>}
+            </div>
+            <div className="chat-vision-stage">
+              <div className="vision-frame chat-vision-frame">
+                {camera?.status !== "offline" ? (
+                  <img src={`${apiBase}/api/camera/stream`} alt="Live camera vision" />
+                ) : (
+                  <>
+                    <div className="frame-grid" />
+                    <span>{camera?.detail ?? "Waiting for laptop camera"}</span>
+                  </>
+                )}
+                {(telemetry.vision.face_count > 0 || telemetry.vision.hand_count > 0) && (
+                  <span className="vision-label">
+                    {telemetry.vision.face_count} face · {telemetry.vision.hand_count} hands
+                  </span>
+                )}
+              </div>
+              {cognition?.world_state && (
+                <p className="chat-vision-caption">
+                  {cognition.world_state.object_detail}
+                </p>
+              )}
+            </div>
+            <div className="chat-avatar-status">
+              <span>Current policy</span>
+              <strong>{cognition?.action.replaceAll("_", " ") ?? "Connecting…"}</strong>
+              <span>Attention</span>
+              <strong>{cognition?.attention_schema.focus_target.replaceAll("_", " ") ?? "waiting"}</strong>
+            </div>
+          </aside>
+          <section className="chat-page panel" aria-label="Ask SOMA">
+            <header className="chat-page-header">
+              <div>
+                <p className="eyebrow">LIVE STATE CONVERSATION</p>
+                <h2>Ask SOMA</h2>
+                <p className="chat-subtitle">
+                  Questions are answered from current sensor, cognition, and memory data.
+                </p>
+              </div>
+              <div className="chat-header-actions">
+                <span className="status-chip">ZERO-LLM · DETERMINISTIC</span>
+                {chatMessages.length > 0 && (
+                  <button
+                    className="chat-clear-button"
+                    type="button"
+                    onClick={() => {
+                      setChatMessages([]);
+                      setChatError("");
+                    }}
+                  >
+                    <Trash2 size={14} />
+                    Clear chat
+                  </button>
+                )}
+              </div>
+            </header>
+
+            <div className="chat-transcript" aria-live="polite">
+              {chatMessages.length === 0 && (
+                <div className="chat-welcome">
+                  <span className="chat-welcome-icon"><Sparkles size={22} /></span>
+                  <h3>What would you like to understand?</h3>
+                  <p>
+                    Ask about what the camera detects, SOMA’s current policy, system state,
+                    or stored memories.
+                  </p>
+                  <div className="chat-suggestions">
+                    {[
+                      "Why did SOMA choose this action?",
+                      "What objects can you see?",
+                      "What is in my hand?",
+                      "What memories are being recalled?",
+                    ].map((suggestion) => (
+                      <button
+                        key={suggestion}
+                        type="button"
+                        disabled={chatPending}
+                        onClick={() => void askChatQuestion(suggestion)}
+                      >
+                        {suggestion}
+                      </button>
+                    ))}
+                  </div>
+                </div>
+              )}
+              {chatMessages.map((message) => (
+                <article className={`chat-message ${message.role}`} key={message.id}>
+                  <span className="chat-message-avatar" aria-hidden="true">
+                    {message.role === "assistant" ? "S" : "Y"}
+                  </span>
+                  <div className="chat-message-body">
+                    <div className="chat-message-meta">
+                      <strong>{message.role === "assistant" ? "SOMA" : "You"}</strong>
+                      <time dateTime={message.timestamp}>
+                        {new Date(message.timestamp).toLocaleTimeString([], {
+                          hour: "2-digit",
+                          minute: "2-digit",
+                        })}
+                      </time>
+                    </div>
+                    <p>{message.content}</p>
+                    {(message.intent || message.narsStatement || message.knowledgeTitle) && (
+                      <div className="world-state-footer">
+                        {message.intent && <span>{message.intent}</span>}
+                        {message.narsStatement && <span>{message.narsStatement}</span>}
+                        {message.knowledgeTitle && <span>Wiki: {message.knowledgeTitle}</span>}
+                      </div>
+                    )}
+                    {message.sourceUrl && (
+                      <a
+                        className="chat-source-link"
+                        href={message.sourceUrl}
+                        target="_blank"
+                        rel="noreferrer"
+                      >
+                        Open Wikipedia article
+                      </a>
+                    )}
+                    {message.evidence && message.evidence.length > 0 && (
+                      <details className="chat-evidence">
+                        <summary>{message.sourceUrl ? "Source details" : "Evidence used"}</summary>
+                        <ul>
+                          {message.evidence.map((item) => <li key={item}>{item}</li>)}
+                        </ul>
+                      </details>
+                    )}
+                  </div>
+                </article>
+              ))}
+              {chatPending && (
+                <div className="chat-pending" role="status">
+                  <span className="chat-typing-dots"><i /><i /><i /></span>
+                  Checking current system evidence…
+                </div>
+              )}
+              <div ref={chatEndRef} />
+            </div>
+
+            {chatError && <p className="chat-error" role="alert">{chatError}</p>}
+
+            <form className="chat-composer" onSubmit={submitChatQuestion}>
+              <label className="visually-hidden" htmlFor="chat-question">
+                Ask SOMA a question
+              </label>
+              <textarea
+                id="chat-question"
+                value={chatDraft}
+                maxLength={240}
+                rows={2}
+                placeholder="Ask about the current scene, action, state, or memory…"
+                onChange={(event) => setChatDraft(event.target.value)}
+                onKeyDown={(event) => {
+                  if (event.key === "Enter" && !event.shiftKey) {
+                    event.preventDefault();
+                    void askChatQuestion(chatDraft);
+                  }
+                }}
+              />
+              <div className="chat-composer-actions">
+                <button
+                  type="button"
+                  className="chat-wikipedia-button"
+                  disabled={chatPending || chatDraft.trim().length < 2}
+                  onClick={searchChatWikipedia}
+                  title="Search Wikipedia with the topic entered above"
+                >
+                  <Globe2 size={15} />
+                  Wikipedia
+                </button>
+                <button
+                  type="submit"
+                  disabled={!chatDraft.trim() || chatPending}
+                  aria-label="Send question"
+                >
+                  <Send size={17} />
+                </button>
+              </div>
+            </form>
+            <p className="chat-footnote">
+              SOMA answers use local evidence, not an LLM. Wikipedia sends only the entered topic; sensor, image, audio, and profile data are not shared.
+            </p>
+          </section>
+          </div>
+        )}
+
         {activeView === "Memory" && (
           <section className="memory-view">
             <article className="panel memory-panel">
@@ -703,28 +1302,108 @@ export default function App() {
                 Ignition is recorded when F crosses above 2.5; only episodes above that threshold receive negative valence.
               </p>
             </article>
-            <article className="panel reporter-panel">
+            <article className="panel episode-log-panel">
               <div className="panel-heading">
                 <div>
-                  <p className="eyebrow">DETERMINISTIC REPORTER</p>
-                  <h2>Ask about current state</h2>
+                  <p className="eyebrow">EPISODE MEMORY LOG</p>
+                  <h2>Recent learned snapshots</h2>
+                </div>
+                <span className="status-chip">{memoryEpisodes.length} entries</span>
+              </div>
+              <div className="episode-log-list">
+                {memoryEpisodes.map((episode) => (
+                  <div className="episode-log-row" key={episode.id}>
+                    <time>{new Date(episode.timestamp).toLocaleString()}</time>
+                    <span>F {episode.free_energy.toFixed(3)}</span>
+                    <span>Valence {episode.valence.toFixed(2)}</span>
+                    <p>{JSON.stringify(episode.snapshot)}</p>
+                  </div>
+                ))}
+                {memoryEpisodes.length === 0 && (
+                  <p className="panel-caption">No episodic snapshots stored yet.</p>
+                )}
+              </div>
+            </article>
+            <article className="panel dream-log-panel">
+              <div className="panel-heading">
+                <div>
+                  <p className="eyebrow">OFFLINE MEMORY CONSOLIDATION</p>
+                  <h2>Dream synthesis log</h2>
+                </div>
+                <span className="status-chip">{dreamSyntheses.length} entries</span>
+              </div>
+              <div className="dream-log-list">
+                {dreamSyntheses.map((dream) => (
+                  <div className="dream-log-row" key={dream.id}>
+                    <time>{new Date(dream.timestamp).toLocaleString()}</time>
+                    <span>{dream.replay_count} replayed</span>
+                    <p>{dream.summary}</p>
+                    <small>
+                      Mean F {dream.average_free_energy.toFixed(2)} · alternative-policy regret{" "}
+                      {dream.mean_policy_regret.toFixed(2)} G
+                    </small>
+                  </div>
+                ))}
+                {dreamSyntheses.length === 0 && (
+                  <p className="panel-caption">No dream consolidation has completed yet.</p>
+                )}
+              </div>
+            </article>
+            <article className="panel knowledge-log-panel">
+              <div className="panel-heading">
+                <div>
+                  <p className="eyebrow">EXTERNAL KNOWLEDGE · HYPERVECTOR INDEXED</p>
+                  <h2>Wikipedia memory</h2>
+                </div>
+                <span className="status-chip">{knowledgeMemories.length} entries</span>
+              </div>
+              <div className="knowledge-log-list">
+                {knowledgeMemories.map((memory) => (
+                  <div className="knowledge-log-row" key={memory.id}>
+                    <time>{new Date(memory.timestamp).toLocaleString()}</time>
+                    <a href={memory.url} target="_blank" rel="noreferrer">{memory.title}</a>
+                    <p>{memory.summary}</p>
+                  </div>
+                ))}
+                {knowledgeMemories.length === 0 && (
+                  <p className="panel-caption">No external knowledge has been searched yet.</p>
+                )}
+              </div>
+            </article>
+            <article className="panel learning-panel">
+              <div className="panel-heading">
+                <div>
+                  <p className="eyebrow">LOCAL LEARNING / MISTAKE CORRECTION</p>
+                  <h2>Teach from evidence</h2>
                 </div>
               </div>
-              <form className="reporter-form" onSubmit={explainMemoryQuestion}>
-                <label htmlFor="memory-question">Question</label>
-                <div className="reporter-input">
-                  <input
-                    id="memory-question"
-                    value={memoryQuestion}
-                    maxLength={240}
-                    onChange={(event) => setMemoryQuestion(event.target.value)}
-                  />
-                  <button type="submit">Explain</button>
-                </div>
+              <form className="learning-form" onSubmit={submitLearningCorrection}>
+                <label htmlFor="source-object">Source object label</label>
+                <input
+                  id="source-object"
+                  value={sourceObjectLabel}
+                  maxLength={80}
+                  onChange={(event) => setSourceObjectLabel(event.target.value)}
+                  placeholder="person"
+                />
+                <label htmlFor="corrected-object">Correct object label</label>
+                <input
+                  id="corrected-object"
+                  value={correctedObjectLabel}
+                  maxLength={80}
+                  onChange={(event) => setCorrectedObjectLabel(event.target.value)}
+                  placeholder="cup"
+                />
+                <label htmlFor="correction-text">Correction / answer</label>
+                <textarea
+                  id="correction-text"
+                  value={correctionText}
+                  maxLength={1000}
+                  onChange={(event) => setCorrectionText(event.target.value)}
+                  placeholder="Explain the correct interpretation"
+                />
+                <button type="submit">Store correction</button>
               </form>
-              <p className="reporter-answer">
-                {memoryAnswer || "Answers use current focus, policy scores, free-energy values, and stored aversive traces. No language model is used."}
-              </p>
               {memoryError && <p className="panel-caption error">{memoryError}</p>}
             </article>
           </section>

@@ -11,7 +11,12 @@ from pymdp.agent import Agent
 from pymdp import control
 from pymdp import inference as pymdp_inference
 
-from app.api.schemas import AttentionSchema, CognitionPayload, MotorTargets
+from app.api.schemas import (
+    AttentionSchema,
+    CognitionPayload,
+    MotorTargets,
+    WorldStatePayload,
+)
 
 
 ENV_STATES = ("quiet", "active_motion", "abrupt_startle")
@@ -28,6 +33,13 @@ ACTIONS = (
     "enter_soothe_posture",
     "throttle_low_power",
 )
+POLICY_TRAJECTORIES = {
+    "hold_idle": ("hold_idle", "hold_idle", "hold_idle"),
+    "orient_gaze_to_motion": ("orient_gaze_to_motion", "hold_idle", "hold_idle"),
+    "emit_curious_chirp": ("orient_gaze_to_motion", "emit_curious_chirp", "hold_idle"),
+    "enter_soothe_posture": ("enter_soothe_posture", "enter_soothe_posture", "hold_idle"),
+    "throttle_low_power": ("throttle_low_power", "enter_soothe_posture", "hold_idle"),
+}
 
 
 def _transition_matrix(changes: dict[tuple[int, int], float]) -> np.ndarray:
@@ -105,7 +117,17 @@ def _likelihoods() -> list[np.ndarray]:
 
 def encode_observations(sensor: dict[str, Any]) -> dict[str, int]:
     vision = sensor["vision"]
-    motion = float(vision["motion_magnitude"])
+    world_state = vision.get("world_state", {})
+    objects = world_state.get("objects", [])
+    has_held_or_novel = bool(world_state.get("unclassified_hand_item", False)) or any(
+        isinstance(item, dict) and item.get("in_hand")
+        for item in objects
+    )
+    motion = (
+        0.0
+        if sensor.get("self_generated_motion", False)
+        else float(vision["motion_magnitude"])
+    )
     face_count = int(vision["face_count"])
     face_x = vision["face_center_x"]
     face_centered = face_count > 0 and face_x is not None and 0.25 <= face_x <= 0.75
@@ -113,7 +135,7 @@ def encode_observations(sensor: dict[str, Any]) -> dict[str, int]:
         vision_index = 2
     elif motion >= 5:
         vision_index = 3
-    elif face_count > 0 or motion >= 0.5:
+    elif face_count > 0 or motion >= 0.5 or has_held_or_novel:
         vision_index = 1
     else:
         vision_index = 0
@@ -155,6 +177,52 @@ def encode_observations(sensor: dict[str, Any]) -> dict[str, int]:
     }
 
 
+def compute_sensory_precision(sensor: dict[str, Any]) -> dict[str, float]:
+    world_state = sensor.get("vision", {}).get("world_state", {})
+    luminance = float(world_state.get("mean_luminance", 0))
+    if not sensor.get("camera_available", False):
+        vision = 0.25
+    elif luminance <= 1:
+        vision = 0.65
+    elif luminance < 40:
+        vision = 0.35
+    elif luminance < 90:
+        vision = 0.7
+    else:
+        vision = 1.0
+    audio = 1.0 if sensor.get("audio_available", False) else 0.25
+    if 1 < luminance < 40 and sensor.get("audio_available", False):
+        audio = 1.2
+    tactile = 1.0
+    now = time.monotonic()
+    interoception_age = now - float(sensor.get("interoception_updated_at", 0))
+    interoception = 1.0 if interoception_age <= 2.0 else 0.55
+    return {
+        "vision_obs": vision,
+        "audio_obs": audio,
+        "tactile_obs": tactile,
+        "interoception_obs": interoception,
+    }
+
+
+def _precision_weighted_likelihoods(
+    likelihoods: list[Any],
+    precisions: dict[str, float],
+) -> list[jnp.ndarray]:
+    weighted: list[jnp.ndarray] = []
+    for matrix, modality in zip(
+        likelihoods,
+        ("vision_obs", "audio_obs", "tactile_obs", "interoception_obs"),
+        strict=True,
+    ):
+        values = np.asarray(matrix, dtype=np.float64)
+        exponent = min(1.25, max(0.25, precisions[modality]))
+        values = np.power(np.maximum(values, 1e-12), exponent)
+        values /= np.maximum(values.sum(axis=1, keepdims=True), 1e-12)
+        weighted.append(jnp.asarray(values, dtype=jnp.float32))
+    return weighted
+
+
 class ActiveInferenceModel:
     def __init__(self, curiosity: float = 0.5, stress_threshold: float = 0.7) -> None:
         self._A = _likelihoods()
@@ -167,6 +235,8 @@ class ActiveInferenceModel:
         self._D = [prior / prior.sum() for prior in self._D]
         self._C = self._preferences(curiosity, stress_threshold)
         self._agent = self._create_agent()
+        self._precision_cache: dict[tuple[Any, ...], list[jnp.ndarray]] = {}
+        self._adapted_cache_key: tuple[bytes, ...] | None = None
 
         policy_inference = partial(
             control.update_posterior_policies_inductive,
@@ -192,6 +262,8 @@ class ActiveInferenceModel:
             observations: list[Any],
             empirical_prior: list[np.ndarray],
             aversive_strength: Any,
+            circadian_alertness: Any,
+            metabolic_load: Any,
             likelihoods: list[Any],
             transitions: list[Any],
         ) -> tuple[Any, Any, Any, Any]:
@@ -208,6 +280,10 @@ class ActiveInferenceModel:
             preferences[0] = preferences[0].at[..., 3].add(-2.0 * aversive_strength)
             preferences[1] = preferences[1].at[..., 3].add(-2.0 * aversive_strength)
             preferences[2] = preferences[2].at[..., 2].add(-2.0 * aversive_strength)
+            preferences[0] = preferences[0].at[..., 2].add(
+                0.2 * (circadian_alertness - 0.5)
+            )
+            preferences[3] = preferences[3].at[..., 1].add(0.35 * metabolic_load)
             policy_posterior, negative_efe = vmap(policy_inference)(
                 latest_belief,
                 likelihoods,
@@ -238,7 +314,16 @@ class ActiveInferenceModel:
         return [np.log(value / value.sum()) for value in preferences]
 
     def _create_agent(self) -> Agent:
-        policies = np.repeat(np.arange(len(ACTIONS))[:, None, None], 3, axis=2)
+        policies = np.array(
+            [
+                np.array(
+                    [[ACTIONS.index(step)] * 3 for step in trajectory],
+                    dtype=np.int64,
+                )
+                for trajectory in POLICY_TRAJECTORIES.values()
+            ],
+            dtype=np.int64,
+        )
         return Agent(
             A=self._A,
             B=self._B,
@@ -248,13 +333,20 @@ class ActiveInferenceModel:
             B_dependencies=[[0], [1], [2]],
             control_fac_idx=[0, 1, 2],
             policies=policies,
-            policy_len=1,
+            policy_len=3,
             categorical_obs=False,
             inference_algo="fpi",
         )
 
     def warmup(self, sensor: dict[str, Any]) -> None:
         self.step(sensor)
+        self.step(
+            sensor,
+            adapted_matrices=(
+                [np.asarray(matrix) for matrix in self._agent.A],
+                [np.asarray(matrix) for matrix in self._agent.B],
+            ),
+        )
         self._beliefs = [prior.copy() for prior in self._D]
         self._last_action = 0
         self._attention = np.full(4, 0.25, dtype=np.float64)
@@ -264,20 +356,61 @@ class ActiveInferenceModel:
         sensor: dict[str, Any],
         aversive_strength: float = 0.0,
         adapted_matrices: tuple[list[np.ndarray], list[np.ndarray]] | None = None,
+        circadian_alertness: float = 0.5,
+        metabolic_load: float = 0.0,
     ) -> CognitionPayload:
         if not np.isfinite(aversive_strength) or not 0 <= aversive_strength <= 1:
             raise ValueError("Aversive strength must be between 0 and 1")
+        if not np.isfinite(circadian_alertness) or not 0 <= circadian_alertness <= 1:
+            raise ValueError("Circadian alertness must be between 0 and 1")
+        if not np.isfinite(metabolic_load) or not 0 <= metabolic_load <= 1:
+            raise ValueError("Metabolic load must be between 0 and 1")
+        started = time.perf_counter()
+        sensory_precision = compute_sensory_precision(sensor)
+        precision_key = tuple(
+            sensory_precision[key]
+            for key in (
+                "vision_obs",
+                "audio_obs",
+                "tactile_obs",
+                "interoception_obs",
+            )
+        )
         if adapted_matrices is None:
-            likelihoods = self._agent.A
+            cache_key: tuple[Any, ...] = ("base", precision_key)
+            likelihoods = self._precision_cache.get(cache_key)
+            if likelihoods is None:
+                likelihoods = _precision_weighted_likelihoods(
+                    self._agent.A,
+                    sensory_precision,
+                )
+                self._precision_cache[cache_key] = likelihoods
             transitions = self._agent.B
             active_a = self._A
             active_b = self._B
         else:
-            likelihoods, transitions = adapted_matrices
-            active_a = [np.asarray(matrix)[0] for matrix in likelihoods]
+            raw_likelihoods, transitions = adapted_matrices
+            active_a = [np.asarray(matrix)[0] for matrix in raw_likelihoods]
             active_b = [np.asarray(matrix)[0] for matrix in transitions]
-        started = time.perf_counter()
+            matrix_sig = tuple(matrix.tobytes() for matrix in active_a)
+            if matrix_sig != self._adapted_cache_key:
+                self._precision_cache = {
+                    key: value
+                    for key, value in self._precision_cache.items()
+                    if key[0] == "base"
+                }
+                self._adapted_cache_key = matrix_sig
+            cache_key = ("adapted", precision_key)
+            likelihoods = self._precision_cache.get(cache_key)
+            if likelihoods is None:
+                likelihoods = _precision_weighted_likelihoods(
+                    raw_likelihoods,
+                    sensory_precision,
+                )
+                self._precision_cache[cache_key] = likelihoods
         observations = encode_observations(sensor)
+        if sensor.get("self_generated_audio", False):
+            observations["audio_obs"] = 0
         indices = list(observations.values())
         predicted_priors = [
             active_b[f][:, :, self._last_action] @ self._beliefs[f]
@@ -323,6 +456,8 @@ class ActiveInferenceModel:
                 encoded,
                 empirical_prior,
                 np.float32(aversive_strength),
+                np.float32(circadian_alertness),
+                np.float32(metabolic_load),
                 likelihoods,
                 transitions,
             )
@@ -342,13 +477,21 @@ class ActiveInferenceModel:
             raise FloatingPointError("Active inference produced a non-finite result")
 
         self._beliefs = beliefs
-        self._last_action = int(np.argmax(policy_probabilities))
+        selected_policy_idx = int(np.argmax(policy_probabilities))
+        selected_policy = ACTIONS[selected_policy_idx]
+        trajectory = POLICY_TRAJECTORIES[selected_policy]
+        selected_action = trajectory[0]
+        self._last_action = ACTIONS.index(selected_action)
         salience = self._salience(indices, predicted_priors, active_a)
         self._attention = np.array([salience[key] for key in observations], dtype=np.float64)
+        world_state = sensor.get("vision", {}).get("world_state", {})
+        objects = [item for item in world_state.get("objects", []) if isinstance(item, dict)]
+        if world_state.get("unclassified_hand_item") or any(item.get("in_hand") for item in objects):
+            salience["vision_obs"] = max(salience["vision_obs"], 0.72)
         attention_schema = self._attention_schema(salience, observations, sensor)
         target = self._motor_targets(
             sensor,
-            ACTIONS[self._last_action],
+            selected_action,
             observations["audio_obs"],
         )
         elapsed_ms = (time.perf_counter() - started) * 1000
@@ -365,14 +508,23 @@ class ActiveInferenceModel:
             },
             surprisal=float(surprisal),
             variational_free_energy=variational_free_energy,
-            expected_free_energy=float(expected_free_energies[self._last_action]),
+            expected_free_energy=float(expected_free_energies[selected_policy_idx]),
             policy_scores={
                 action: float(expected_free_energies[index])
                 for index, action in enumerate(ACTIONS)
             },
-            action=ACTIONS[self._last_action],
+            action=selected_action,
             attention_schema=attention_schema,
             motor_targets=target,
+            world_state=WorldStatePayload.model_validate(world_state),
+            policy_trajectory=list(trajectory),
+            sensory_precision=sensory_precision,
+            affect={
+                "circadian_alertness": circadian_alertness,
+                "metabolic_load": metabolic_load,
+            },
+            self_generated_audio=bool(sensor.get("self_generated_audio", False)),
+            self_generated_motion=bool(sensor.get("self_generated_motion", False)),
         )
 
     def _salience(
@@ -408,8 +560,19 @@ class ActiveInferenceModel:
         focus_target = max(salience, key=salience.get)
         focus_intensity = salience[focus_target]
         vision = sensor["vision"]
+        world_state = vision.get("world_state", {})
+        objects = [item for item in world_state.get("objects", []) if isinstance(item, dict)]
+        held_object = next((item for item in objects if item.get("in_hand")), None)
+        non_person = next((item for item in objects if item.get("label") != "person"), None)
         if focus_target == "vision_obs":
-            cause = "centered_face" if observations[focus_target] == 2 else "motion_or_approach"
+            if held_object is not None:
+                cause = f"held_object:{held_object.get('label', 'item')}"
+            elif world_state.get("unclassified_hand_item"):
+                cause = "unrecognized_hand_item"
+            elif non_person is not None:
+                cause = f"detected_object:{non_person.get('label', 'item')}"
+            else:
+                cause = "centered_face" if observations[focus_target] == 2 else "motion_or_approach"
         elif focus_target == "audio_obs":
             cause = "sound_energy" if observations[focus_target] > 0 else "low_audio_energy"
         elif focus_target == "tactile_obs":
@@ -429,6 +592,11 @@ class ActiveInferenceModel:
         if confidence < 0.55:
             inferred_intent = "neutral_ambiguous"
         state = self._beliefs
+        object_curiosity = (
+            0.85 if world_state.get("unclassified_hand_item") or held_object is not None
+            else 0.55 if non_person is not None
+            else 0.15
+        )
         return AttentionSchema(
             focus_target=focus_target,
             salience_scores=salience,
@@ -438,6 +606,7 @@ class ActiveInferenceModel:
                 "curiosity": float(state[0][1] + state[0][2]),
                 "homeostasis": float(state[2][1]),
                 "stimulation": float(state[2][2]),
+                "object_curiosity": object_curiosity,
             },
             user_state={
                 "voice_emotion": "neutral_ambiguous",
@@ -453,8 +622,18 @@ class ActiveInferenceModel:
         audio_observation: int,
     ) -> MotorTargets:
         vision = sensor["vision"]
-        gaze_x = float(vision["face_center_x"]) if vision["face_center_x"] is not None else 0.5
-        gaze_y = float(vision["face_center_y"]) if vision["face_center_y"] is not None else 0.5
+        world_state = vision.get("world_state", {})
+        objects = [item for item in world_state.get("objects", []) if isinstance(item, dict)]
+        focus_object = next(
+            (item for item in objects if item.get("in_hand") or item.get("label") != "person"),
+            None,
+        )
+        if focus_object is not None and action != "enter_soothe_posture":
+            gaze_x = float(focus_object.get("center_x", 0.5))
+            gaze_y = float(focus_object.get("center_y", 0.5))
+        else:
+            gaze_x = float(vision["face_center_x"]) if vision["face_center_x"] is not None else 0.5
+            gaze_y = float(vision["face_center_y"]) if vision["face_center_y"] is not None else 0.5
         return MotorTargets(
             gaze_x=float(np.clip(gaze_x * 2 - 1, -1, 1)),
             gaze_y=float(np.clip(gaze_y * 2 - 1, -1, 1)),

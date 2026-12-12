@@ -22,6 +22,7 @@ export interface SomaAvatarState {
   arousal?: number;
   fatigue?: number;
   surprise?: number;
+  speechAmplitudeRef?: MutableRefObject<number>;
 }
 
 interface HandProps {
@@ -159,6 +160,7 @@ export function SomaAvatar({ state = {} }: { state?: SomaAvatarState }) {
     arousal = 0.25,
     fatigue = 0.1,
     surprise = 0,
+    speechAmplitudeRef,
   } = state;
   const rootRef = useRef<THREE.Group>(null);
   const spineRef = useRef<THREE.Group>(null);
@@ -241,6 +243,7 @@ export function SomaAvatar({ state = {} }: { state?: SomaAvatarState }) {
     const activeArousal = THREE.MathUtils.clamp(arousal, 0, 1);
     const activeFatigue = THREE.MathUtils.clamp(fatigue, 0, 1);
     const activeSurprise = THREE.MathUtils.clamp(surprise, 0, 1);
+    const speechAmp = THREE.MathUtils.clamp(speechAmplitudeRef?.current ?? 0, 0, 1);
     const gx = THREE.MathUtils.clamp(gazeX, -1, 1);
     const gy = THREE.MathUtils.clamp(gazeY, -1, 1);
     const targetColor = MOOD_COLORS[mood] ?? MOOD_COLORS.calm;
@@ -299,7 +302,7 @@ export function SomaAvatar({ state = {} }: { state?: SomaAvatarState }) {
       );
       headRef.current.rotation.x = THREE.MathUtils.damp(
         headRef.current.rotation.x,
-        -gy * 0.34 + activeFatigue * 0.16 - activeSurprise * 0.14,
+        -gy * 0.34 + activeFatigue * 0.16 - activeSurprise * 0.14 + speechAmp * 0.05 * Math.sin(elapsed * 9),
         10,
         dt,
       );
@@ -386,11 +389,11 @@ export function SomaAvatar({ state = {} }: { state?: SomaAvatarState }) {
       : mood === "curious" ? 0.004
       : mood === "stressed" || mood === "fatigued" ? -0.013 : 0;
     const mouthOpen = THREE.MathUtils.clamp(
-      activeSurprise * 0.028 + (mood === "startled" ? 0.022 : 0),
+      activeSurprise * 0.028 + (mood === "startled" ? 0.022 : 0) + speechAmp * 0.038,
       0,
-      0.042,
+      0.048,
     );
-    const mouthWidth = mood === "startled" || activeSurprise > 0.5 ? 0.72 : 1;
+    const mouthWidth = (mood === "startled" || activeSurprise > 0.5 ? 0.72 : 1) * (1 - speechAmp * 0.14);
     lipXs.forEach((x, index) => {
       const normalized = (index - 2) / 2;
       const arch = 1 - normalized * normalized;

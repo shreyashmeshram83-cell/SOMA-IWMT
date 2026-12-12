@@ -9,3 +9,4 @@ mediapipe==0.10.21
 sounddevice>=0.5,<0.6
 pytest>=8,<9
 httpx>=0.28,<1
+piper-tts>=1.2,<2
