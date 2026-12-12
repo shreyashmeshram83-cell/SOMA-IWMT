@@ -17,7 +17,7 @@ Start the backend in a terminal:
 .\run_backend.bat
 ```
 
-In a second terminal, start the frontend:
+In a second terminal, start frontend:
 
 ```powershell
 cd frontend
@@ -71,7 +71,7 @@ Sensors and cognition run at separate cadences. Current workers publish their la
 | Active inference POMDP | 10 Hz `asyncio` cognition task; model step offloaded with `asyncio.to_thread` | Automated warmed-step test enforces under 12 ms |
 | Episodic memory and recall | Bounded async worker; 4,096-bit NumPy hypervectors; indexed candidate retrieval followed by exact cosine scoring; SQLite WAL writes | Active; similarity gate tested against 10,000 stored traces |
 | Online Dirichlet adaptation | Bounded `p(A)`/`p(B)` concentrations, forgetting factor 0.01, background-only updates and SQLite persistence | Tests cover bounded concentrations, persistence, and consumption by the inference model; live long-run stability remains to be observed |
-| SER | Not implemented | Optional Phase 4 |
+| SER | Not implemented | Phase 5 |
 
 The browser renders the latest cognition state independently of the sensor workers. There is no separate 50 Hz reflex bus in the current implementation.
 
@@ -170,23 +170,9 @@ To guarantee under 12 ms belief updates on CPU, the discrete POMDP is bounded to
 
 ### 4.1 Primary Eye (Laptop Webcam) & Planned Phone Camera
 
-#### Primary Default Eye (Laptop Webcam)
+#### Primary Eye (Laptop Webcam)
 
 The vision worker captures frames directly from the built-in laptop webcam (`cv2.VideoCapture(0)` at 640x480, up to 30 FPS) into a drop-oldest ring buffer (`maxsize=1`). MediaPipe inference uses 320x240 frames and alternates FaceMesh and Hand Landmarker calls on successive frames, carrying forward the latest result from the other model; OpenCV optical flow still updates on each processed frame.
-
-#### Optional Phone Camera Input (Phase 4 — Planned)
-
-The `/mobile-eye` page and WebRTC signaling routes are not implemented yet. The optional Phase 4 extension may let a phone on the same local network provide video through `aiortc`. The planned browser capture is:
-
-```javascript
-getUserMedia({
-  video: {
-    width: 640,
-    height: 480,
-    frameRate: 20
-  }
-})
-```
 
 The planned flow exchanges SDP Offer/Answer and ICE candidates, receives a media track through `aiortc`, and switches the vision source between phone and laptop camera.
 
